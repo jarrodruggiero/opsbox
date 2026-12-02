@@ -69,6 +69,14 @@ check_home() {
   if [ ! -w "$HOME" ]; then
     die "\$HOME ($HOME) is not writable (uid=$(id -u) gid=$(id -g)); mount a volume at \$HOME owned by them, for example by running chown $(id -u):$(id -g) on the host directory."
   fi
+  # Only its owner can make it private. Unraid gives a share's top folder to
+  # 99:100 with mode 0777 each time the array starts, so a Home mapped to a
+  # whole share works until tower's first reboot and then never starts again.
+  local owner
+  owner="$(stat -c %u "$HOME")"
+  if [ "$owner" != "$(id -u)" ]; then
+    die "\$HOME ($HOME) is owned by uid $owner, not uid $(id -u), so it can't be made private. On Unraid, map Home to a folder inside the share, owned by $(id -u):$(id -g) with mode 0700: the array start resets a share's top folder."
+  fi
   # A bind-mounted directory arrives with whatever mode `mkdir` gave it on the
   # host, usually 0755: the keys in it would be readable by every user there.
   chmod go-rwx "$HOME"
