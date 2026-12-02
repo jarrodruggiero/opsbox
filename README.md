@@ -33,7 +33,7 @@ are private to it.
 [`compose.yaml`](compose.yaml) is a complete example. After the first start,
 open the manager page at `http://<the box's address>:8080/`:
 
-1. **Get Started.** Choose Claude Code, Codex, or both. The manager saves
+1. **Get started.** Choose Claude Code, Codex, or both. The manager saves
    the choice in `~/.config/opsbox/config.yaml`.
 2. **Sign in to the selected services.** For Claude Code, open the Claude link
    and paste the code Claude shows back into opsbox. Remote Control requires
@@ -47,6 +47,11 @@ open the manager page at `http://<the box's address>:8080/`:
    use **Pair device** in the **Codex Remote Control** console, then enter the
    code in ChatGPT's manual pairing screen if your app offers it. Headless
    mobile pairing via the Codex CLI is experimental.
+
+Codex's Linux sandbox needs a container host and Docker security profile that
+allow Bubblewrap to create an unprivileged user namespace. If your Docker host
+blocks that operation, run opsbox on a host that supports it. Legacy Landlock
+does not provide the app-server socket isolation required by this policy.
 
 An existing Claude-only installation keeps its owner and browser sessions.
 Use **Set up Codex** in the Claude account panel to add Codex. The browser
@@ -97,6 +102,11 @@ or workspace, and later browsers must prove the same identities. Finish setup
 promptly on a trusted network. When both providers are configured, one login
 alone gives no access. Signing either provider out in the manager revokes the
 browser sessions and closes their shells. The other provider stays connected.
+To change a pinned account, sign out of that provider, stop the container, and
+remove its owner record from the home volume. Claude uses
+`~/.config/opsbox/manager/owner` and Codex uses
+`~/.config/opsbox/manager/codex-owner`. Restart and sign in with the new account
+on a trusted network.
 
 **A signed-in browser is the box's own user:** it can open a shell and read every
 key. The page is plain HTTP, so the sign-in code and the browser's session cross
@@ -136,13 +146,13 @@ in the image. The manager page puts things there three ways:
   gh's to `~/.config/gh/hosts.yml`, Terraform's to
   `~/.terraform.d/credentials.tfrc.json`. A folder keeps its name and the
   structure of its files, though not its empty folders, up to 1,000 files at a
-  time. Files are private to the box's user (a script loses its execute bit), up
-  to 1 MiB each, and the page shows only their path, size and date.
-- **Environment:** any name and value, applied the next time Remote Control or a
+  time. Files are private to the box's user. The upload limit defaults to
+  1 MiB per file, and the page shows only their path, size and date.
+- **Environment:** settings apply the next time Remote Control or a
   shell starts. Hide a value and it's never sent to a browser again (names that
   look secret, like `GH_TOKEN`, hide themselves, and a hidden one stays hidden
-  until you remove it). The few that would turn Remote Control off or replace its
-  sign-in are refused with the reason.
+  until you remove it). Use the container environment for settings that change
+  executable lookup, hooks, proxy behavior, certificate trust or provider sign-in.
 - **SSH key:** generated on the box, with only its public half shown.
 
 Claude Code stores its sign-in and settings under `~/.claude` and
@@ -162,16 +172,23 @@ your kubeconfig can do what your kubeconfig can do, and Claude can read it.
 
 The manager can provision its files, environment, and SSH key over HTTP. Set
 `api.token_file` in YAML or `OPSBOX_API_TOKEN_FILE` to an absolute path on the
-box, then restart it. The file must be readable by the opsbox user and contain
-one random bearer token, for example from `openssl rand -hex 32`. A read-only
-secret mount works well. With no token file configured, the API is off.
+box, then restart it. Set the file to mode `0600` and make it readable by the
+opsbox user. It must contain a single random bearer token of at least 43
+characters, for example from `openssl rand -hex 32`. A read-only secret mount
+works well. With no token file configured, the API is off.
 
 Send `Authorization: Bearer <token>` on each request. The API works before
 interactive setup, so automation can prepare a fresh box. It uses the
-manager's host allowlist. Use HTTPS over the network and keep the token with
-your other provisioning secrets. Treat it as an admin credential because it
-can write files that affect future sessions. For rotation without a restart,
-mount the secret directory and atomically replace the token file inside it.
+manager's host allowlist and accepts direct requests from loopback. For network
+access, put HTTPS in front of opsbox and set `api.trusted_tls_proxy` or
+`OPSBOX_API_TRUSTED_TLS_PROXY` to the proxy's IP as seen by opsbox. Configure the
+proxy to overwrite `X-Forwarded-Proto` with `https` for requests served over TLS
+and keep the plain HTTP backend private.
+
+Treat the token like an opsbox administrator credential because it can replace
+credentials used by future sessions. Browser and provider sign-out leave the
+token active. To rotate it without a restart, mount the secret directory and
+atomically replace the token file inside it.
 
 | Resource | URL | PUT body | GET and PUT response |
 | --- | --- | --- | --- |
@@ -180,13 +197,15 @@ mount the secret directory and atomically replace the token file inside it.
 | Environment variable | `/api/v1/environment/<name>` | JSON such as `{"value":"Australia/Melbourne","hidden":false}` | `name`, `hidden`, `revision` |
 | SSH key | `/api/v1/ssh-key` | Empty | `public_key`, `fingerprint` |
 
-Use a home-relative path such as `.kube/config`. Percent-encode special
-characters in path segments. The API and manager page use the same storage.
+The API can provision `.kube/config`, `.talos/config`,
+`.terraform.d/credentials.tfrc.json`, and `.config/local-llm/key`. Use static
+Kubernetes credentials and Terraform token entries. The signed-in manager
+supports general file uploads.
 Both enforce `manager.max_file_size_bytes` per upload, which defaults to
-1 MiB (1,048,576 bytes). Set it in YAML or with `OPSBOX_MAX_FILE_SIZE_BYTES`,
-then restart opsbox. The limits endpoint reports the active value. The API
-returns HTTP 413 for oversized uploads. Existing files remain manageable
-after the limit is lowered.
+1 MiB (1,048,576 bytes) and can be raised to 64 MiB. Set it in YAML or with
+`OPSBOX_MAX_FILE_SIZE_BYTES`, then restart opsbox. The limits endpoint reports
+the active value. The API returns HTTP 413 for oversized uploads. Existing
+files remain manageable after the limit is lowered.
 Files keep mode `0600`, and the file endpoint removes only managed uploads.
 Environment changes apply the next time a shell or provider starts. Names
 that look like credentials are hidden automatically. A hidden variable stays
@@ -195,9 +214,9 @@ hidden until it is deleted.
 GET returns `404` for a missing resource. PUT is safe to retry. In particular,
 PUT on the SSH key creates an Ed25519 key only when there is no key. DELETE
 returns `204` even if the resource is already absent. The SSH endpoint returns
-only the public key and its OpenSSH SHA-256 fingerprint. File bytes and
-environment values stay on the box. The opaque revisions let a client detect
-drift without downloading those values.
+only the public key and its OpenSSH SHA-256 fingerprint. The API returns opaque
+revisions for files and environment variables so clients can detect drift
+without downloading their values.
 
 The endpoints provide create, read, update, and delete operations for a
 Terraform provider. Its SSH resource can use the public key as an output for

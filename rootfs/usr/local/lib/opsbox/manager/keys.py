@@ -43,6 +43,13 @@ ENV_REFUSED: dict[str, str] = {
     "CODEX_ACCESS_TOKEN": "Codex Remote Control uses a ChatGPT sign-in.",
     "HOME": "Everything on the box, its sign-in included, lives under it.",
 }
+ENV_EXECUTION_NAMES = {
+    "PATH", "BASH_ENV", "ENV", "NODE_OPTIONS", "NODE_EXTRA_CA_CERTS", "PROMPT_COMMAND",
+    "PYTHONPATH", "PYTHONHOME", "DOCKER_CONFIG", "KUBECONFIG", "KUBECTL_EXTERNAL_DIFF",
+    "BASHOPTS", "SHELLOPTS", "EDITOR", "VISUAL", "PAGER", "LESSOPEN",
+    "TF_CLI_CONFIG_FILE", "TF_REATTACH_PROVIDERS", "TF_PLUGIN_CACHE_DIR", "TF_DATA_DIR",
+}
+ENV_EXECUTION_PREFIXES = ("LD_", "DYLD_", "SSL_CERT_", "ANTHROPIC_", "GIT_", "OPSBOX_", "TF_CLI_ARGS")
 
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
 MAX_ENV_VALUE = 4096
@@ -55,11 +62,21 @@ UNSAFE_IN_VALUE = re.compile(r"[\x00-\x08\x0a-\x1f\x7f\x85\u2028\u2029]")
 # URL carrying one (a proxy's password, a token as an https user). Not ssh://me@box,
 # where the user is just a user.
 SECRET_NAME = re.compile(r"token|secret|passw|passphrase|credential|private|api_?key|jwt|_key$|^key$|_pat$|_pass$|pwd$|auth$", re.IGNORECASE)
-SECRET_IN_URL = re.compile(r"://[^/@\s]*:[^/@\s]+@|https?://[^/@\s]+@", re.IGNORECASE)
+URL_SEPARATOR = re.compile(r"://")
+USERINFO_END = re.compile(r"[/@\s]")
 
 
 class Refused(ValueError):
     """Something the page was asked to do that it won't; the message says what to do."""
+
+def env_refusal(name: str) -> str | None:
+    """Give the reason a saved override could compromise tools or the box's sign-in."""
+    if name in ENV_REFUSED:
+        return ENV_REFUSED[name]
+    upper = name.upper()
+    if upper in ENV_EXECUTION_NAMES or upper.startswith(ENV_EXECUTION_PREFIXES) or upper.endswith("_PROXY"):
+        return "Set it in the container environment if the box needs it."
+    return None
 
 
 def home() -> Path:
@@ -164,7 +181,7 @@ def read_env_file(path: Path) -> dict[str, str]:
         env = _parse_env(path.read_text(errors="replace"))
     except OSError:
         return {}
-    return {name: value for name, value in env.items() if name not in ENV_REFUSED}
+    return {name: value for name, value in env.items() if not env_refusal(name)}
 
 
 def _read_env() -> dict[str, str]:
@@ -188,7 +205,16 @@ def _read_hidden() -> set[str] | None:
 
 def _looks_secret(name: str, value: str) -> bool:
     """Whether a setting should be hidden whatever anyone ticked."""
-    return bool(SECRET_NAME.search(name) or SECRET_IN_URL.search(value))
+    if SECRET_NAME.search(name):
+        return True
+    for separator in URL_SEPARATOR.finditer(value):
+        end = USERINFO_END.search(value, separator.end())
+        if end is None or end.group() != "@" or end.start() == separator.end():
+            continue
+        scheme = value[max(0, separator.start() - 5):separator.start()].lower()
+        if scheme.endswith(("http", "https")) or ":" in value[separator.end():end.start() - 1]:
+            return True
+    return False
 
 
 def _save(env: dict[str, str], hidden: set[str]) -> None:
@@ -231,8 +257,8 @@ def set_env(name: str, value: str, *, hidden: bool = False) -> tuple[str, bool]:
     """
     if not ENV_NAME.fullmatch(name):
         raise Refused("A setting's name is letters, digits and underscores, and doesn't start with a digit.")
-    if name in ENV_REFUSED:
-        raise Refused(f"{name}: {ENV_REFUSED[name]}")
+    if reason := env_refusal(name):
+        raise Refused(f"{name}: {reason}")
     value = value.strip()
     if not value:
         raise Refused("Give it a value, or use Remove.")

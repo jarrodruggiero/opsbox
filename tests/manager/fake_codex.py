@@ -3,7 +3,33 @@ import base64
 import json
 import os
 import sys
+import time
 from pathlib import Path
+
+args = sys.argv[1:]
+if args and args[0] != "app-server" or args == ["app-server", "daemon", "disable-remote-control"]:
+    if log := os.environ.get("FAKE_CODEX_COMMAND_LOG"):
+        with open(log, "a") as log_file:
+            log_file.write(" ".join(args) + "\n")
+    if args[:2] == ["remote-control", "start"]:
+        if os.environ.get("FAKE_CODEX_SLOW_START"):
+            time.sleep(30)
+        if os.environ.get("FAKE_CODEX_BAD_START"):
+            print("temporary connection failure", file=sys.stderr)
+            sys.exit(1)
+        print(json.dumps([] if os.environ.get("FAKE_CODEX_BAD_JSON") else {"status": "connected"}))
+    elif args[:2] == ["remote-control", "pair"]:
+        if os.environ.get("FAKE_CODEX_BAD_PAIR"):
+            print("TEST-PRIVATE-PAIR", file=sys.stderr)
+            sys.exit(1)
+        print(json.dumps({"manualPairingCode": "TEST-PAIR"}))
+    elif args[:2] == ["remote-control", "stop"]:
+        print(json.dumps({"status": "stopped"}))
+    elif args[:2] == ["app-server", "daemon"]:
+        print("Disabled.")
+    else:
+        sys.exit(2)
+    sys.exit(0)
 
 
 def send(message):

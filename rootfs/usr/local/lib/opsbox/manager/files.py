@@ -29,16 +29,19 @@ from opsbox.manager.keys import Refused, home
 from opsbox.manager.sessions import _write_private
 
 DEFAULT_MAX_FILE_SIZE = 1 << 20
+MAX_FILE_SIZE = 64 << 20
 MAX_PATH = 255
 
 # The manager's owner file, sessions, CSRF secret, settings and this list.
 OFF_LIMITS = ".config/opsbox"
 
-# Where the keys page of the first manager kept things, so a box that used it
-# still lists them (and can replace or remove them).
-EARLIER_PATHS = (".kube/config", ".talos/config", ".terraform.d/credentials.tfrc.json", ".config/local-llm/key")
+# The API provisions these files. The original keys page also used these paths,
+# so files from older installations are still listed and managed.
+CREDENTIAL_PATHS = (".kube/config", ".talos/config", ".terraform.d/credentials.tfrc.json", ".config/local-llm/key")
 
 _LOCK = threading.Lock()
+# The browser and API both buffer uploads. Bound the combined work in flight.
+UPLOAD_SLOTS = threading.BoundedSemaphore(2)
 
 
 def _manifest_path() -> Path:
@@ -59,7 +62,7 @@ def _read_manifest() -> dict[str, dict]:
 def _earlier_files() -> dict[str, dict]:
     """What the first manager's keys page left, before there was a list."""
     found = {}
-    for relative in EARLIER_PATHS:
+    for relative in CREDENTIAL_PATHS:
         path = home() / relative
         if path.is_file() and not path.is_symlink():
             stat = path.stat()

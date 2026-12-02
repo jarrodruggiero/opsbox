@@ -1,14 +1,15 @@
 """Load the settings used by the wizard, the manager and the direct entrypoint."""
 from __future__ import annotations
 
+import ipaddress
 import os
 import sys
 from pathlib import Path
 
 import yaml
 
-from .files import DEFAULT_MAX_FILE_SIZE
-from .keys import ENV_NAME, ENV_REFUSED, UNSAFE_IN_VALUE
+from .files import DEFAULT_MAX_FILE_SIZE, MAX_FILE_SIZE
+from .keys import ENV_NAME, UNSAFE_IN_VALUE, env_path, env_refusal, read_env_file
 from .sessions import _write_private
 
 MODES = ("claude", "codex", "both")
@@ -35,10 +36,10 @@ class Config:
         manager = data.get("manager", {})
         if not isinstance(manager, dict) or manager.keys() - {"port", "hosts", "max_file_size_bytes"}:
             raise ValueError("Expected only port, hosts and max_file_size_bytes under manager in the opsbox config.")
-        self.mode = os.environ.get("OPSBOX_MODE", data.get("mode"))
+        self.mode = os.environ.get("OPSBOX_MODE") or data.get("mode")
         if self.mode is not None and self.mode not in MODES:
             raise ValueError("Opsbox mode must be claude, codex or both.")
-        workdir = os.environ.get("OPSBOX_WORKDIR", data.get("workdir", str(self.home / "workspace")))
+        workdir = os.environ.get("OPSBOX_WORKDIR") or data.get("workdir", str(self.home / "workspace"))
         if not isinstance(workdir, str) or not workdir:
             raise ValueError("Opsbox workdir must be a path.")
         self.workdir = str(Path(workdir).expanduser())
@@ -58,29 +59,37 @@ class Config:
         max_file_size = os.environ.get("OPSBOX_MAX_FILE_SIZE_BYTES", manager.get("max_file_size_bytes", DEFAULT_MAX_FILE_SIZE))
         if isinstance(max_file_size, str) and max_file_size.isascii() and max_file_size.isdecimal() and len(max_file_size) <= 10:
             max_file_size = int(max_file_size)
-        # Provisioning Content-Length accepts up to ten decimal digits.
-        if type(max_file_size) is not int or not 0 < max_file_size <= 9_999_999_999:
-            raise ValueError("The opsbox file upload limit must be between 1 and 9999999999 bytes.")
+        if type(max_file_size) is not int or not 0 < max_file_size <= MAX_FILE_SIZE:
+            raise ValueError(f"The opsbox file upload limit must be between 1 and {MAX_FILE_SIZE} bytes.")
         self.max_file_size_bytes = max_file_size
         api = data.get("api", {})
-        if not isinstance(api, dict) or api.keys() - {"token_file"}:
-            raise ValueError("Expected only token_file under api in the opsbox config.")
+        if not isinstance(api, dict) or api.keys() - {"token_file", "trusted_tls_proxy"}:
+            raise ValueError("Expected only token_file and trusted_tls_proxy under api in the opsbox config.")
         token_file = os.environ.get("OPSBOX_API_TOKEN_FILE", api.get("token_file"))
         self.api_token_file = None
         if token_file is not None:
             if not isinstance(token_file, str) or not Path(token_file).expanduser().is_absolute():
                 raise ValueError("The API token file must be an absolute path.")
             self.api_token_file = Path(token_file).expanduser()
+        proxy = os.environ.get("OPSBOX_API_TRUSTED_TLS_PROXY") or api.get("trusted_tls_proxy")
+        self.api_trusted_tls_proxy = None
+        if proxy is not None:
+            try:
+                if not isinstance(proxy, str):
+                    raise ValueError
+                self.api_trusted_tls_proxy = ipaddress.ip_address(proxy)
+            except ValueError:
+                raise ValueError("The provisioning TLS proxy must be a single IP address.") from None
         self.environment = data.get("environment", {})
         if not isinstance(self.environment, dict):
             raise ValueError("The opsbox environment must be a mapping of environment variables.")
         for name, value in self.environment.items():
-            if (not isinstance(name, str) or not ENV_NAME.fullmatch(name) or name in ENV_REFUSED
+            if (not isinstance(name, str) or not ENV_NAME.fullmatch(name) or env_refusal(name)
                     or not isinstance(value, str) or UNSAFE_IN_VALUE.search(value)):
                 raise ValueError("Use valid environment variable names and quote each value in the opsbox config.")
 
     def can_set_mode(self) -> bool:
-        if "OPSBOX_MODE" in os.environ:
+        if os.environ.get("OPSBOX_MODE"):
             return False
         return not self.path.exists() or os.access(self.path, os.W_OK)
 
@@ -115,6 +124,10 @@ class Config:
 
 
 def main() -> int:
+    if sys.argv[1:] == ["saved-environment"]:
+        for name, value in read_env_file(env_path()).items():
+            sys.stdout.buffer.write(f"{name}={value}\0".encode())
+        return 0
     try:
         config = Config(Path.home())
     except (OSError, ValueError) as error:

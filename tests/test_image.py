@@ -174,7 +174,7 @@ def test_nothing_outside_home_is_writable() -> None:
 
 def test_no_setuid_or_setgid_files() -> None:
     """No binary can raise privileges, even without no-new-privileges."""
-    result = run("sh", "-c", "find / -xdev -perm /6000 -type f 2>/dev/null; true")
+    result = run("sh", "-c", "find / /opt/codex -xdev -perm /6000 -type f 2>/dev/null; true")
     assert result.stdout == ""
 
 
@@ -255,7 +255,7 @@ def waits_with(message: str, *options: str, command: tuple[str, ...] = (), page:
         assert state.stdout.strip() == "true"
         if page:
             fetched = docker("exec", container_id, "curl", "-fsS", "http://127.0.0.1:8080/")
-            assert "Get Started" in fetched.stdout
+            assert "Get started" in fetched.stdout
             setup = docker("exec", container_id, "curl", "-fsS", "http://127.0.0.1:8080/setup")
             assert all(f'value="{mode}"' in setup.stdout for mode in ("claude", "codex", "both"))
             # The vendored terminal made it into the image, under the names
@@ -415,7 +415,7 @@ def test_provisioning_works_before_sign_in_on_a_locked_down_container() -> None:
         "sh", "-ec", """
 umask 077
 mkdir -p "$HOME/.config/opsbox"
-printf '%s\n' 'fixture-token-for-opsbox-image-tests' > "$HOME/.config/opsbox/api-token"
+printf '%s\n' 'fixture-token-for-opsbox-image-tests-000000000' > "$HOME/.config/opsbox/api-token"
 printf 'api:\n  token_file: /home/opsbox/.config/opsbox/api-token\n' > "$HOME/.config/opsbox/config.yaml"
 exec /usr/local/bin/opsbox-entrypoint manager
 """,
@@ -434,7 +434,7 @@ import json
 from pathlib import Path
 
 def request(method, path, body=None, content_type=None):
-    headers = {"Authorization": "Bearer fixture-token-for-opsbox-image-tests"}
+    headers = {"Authorization": "Bearer fixture-token-for-opsbox-image-tests-000000000"}
     if content_type:
         headers["Content-Type"] = content_type
     client = http.client.HTTPConnection("127.0.0.1", 8080, timeout=10)
@@ -446,9 +446,10 @@ def request(method, path, body=None, content_type=None):
     finally:
         client.close()
 
-file_info = request("PUT", "files/.kube/config", b"fixture", "application/octet-stream")
+kubeconfig = b"apiVersion: v1\\nkind: Config\\n"
+file_info = request("PUT", "files/.kube/config", kubeconfig, "application/octet-stream")
 assert file_info == request("GET", "files/.kube/config")
-assert (Path.home() / ".kube/config").read_bytes() == b"fixture"
+assert (Path.home() / ".kube/config").read_bytes() == kubeconfig
 env = request("PUT", "environment/TEST_TOKEN", b'{"value":"fixture-value"}', "application/json")
 assert env["hidden"] and "fixture-value" not in repr(env)
 ssh = request("PUT", "ssh-key")

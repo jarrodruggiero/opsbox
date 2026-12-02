@@ -16,22 +16,12 @@ if [ -r "${OPSBOX_CONFIG:-$HOME/.config/opsbox/config.yaml}" ]; then
   unset opsbox_line opsbox_name
 fi
 if [ -r "$HOME/.config/opsbox/env" ]; then
-  while IFS= read -r opsbox_line; do
-    case "$opsbox_line" in
-      [A-Za-z_]*=*)
-        opsbox_name="${opsbox_line%%=*}"
-        case "$opsbox_name" in
-          *[!A-Za-z0-9_]*) ;;
-          # Tried in a subshell first: exporting a readonly variable (UID, or one of
-          # the entrypoint's) aborts a sourced file outright, whatever || says.
-          *)
-            if (export "$opsbox_name=${opsbox_line#*=}") 2>/dev/null; then
-              export "$opsbox_name=${opsbox_line#*=}"
-            fi
-            ;;
-        esac
-        ;;
-    esac
-  done < "$HOME/.config/opsbox/env"
+  while IFS= read -r -d '' opsbox_line; do
+    opsbox_name="${opsbox_line%%=*}"
+    # Test readonly variables in a subshell before exporting them here.
+    if (export "$opsbox_name=${opsbox_line#*=}") 2>/dev/null; then
+      export "$opsbox_name=${opsbox_line#*=}"
+    fi
+  done < <(PYTHONPATH=/usr/local/lib /usr/bin/python3 -m opsbox.manager.config saved-environment)
   unset opsbox_line opsbox_name
 fi

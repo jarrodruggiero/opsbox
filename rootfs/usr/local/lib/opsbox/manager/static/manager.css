@@ -133,7 +133,7 @@ h2 { font-size: var(--fs-h2); font-weight: 620; letter-spacing: -0.008em; }
   white-space: nowrap;
 }
 .state-running .symbol { color: var(--up); }
-.state-backing-off .symbol, .state-asking .symbol { color: var(--warn); }
+.state-starting .symbol, .state-backing-off .symbol, .state-asking .symbol { color: var(--warn); }
 .state-stopped .symbol, .state-signed-out .symbol { color: var(--muted); }
 
 /* ── the page ──────────────────────────────────────────────────────────── */

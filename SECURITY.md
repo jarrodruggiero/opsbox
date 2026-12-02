@@ -32,6 +32,11 @@ without its signature or checksum being checked, a workflow that runs code from
 a pull request with write access, or the image doing something as root it does
 not need to.
 
+The provisioning API is opt-in. Treat its bearer token like an opsbox
+administrator credential. It remains valid after browser and provider sign-out.
+Keep it in a private file and rotate it separately. Use loopback or a configured
+HTTPS proxy for provisioning.
+
 Two things are not this repository's:
 
 - A vulnerability in a tool the image carries (Claude Code, Codex, kubectl, Terraform
@@ -39,7 +44,9 @@ Two things are not this repository's:
   - Claude Code, gh, Helm and the Debian packages reach `:dev` with the next
     weekly build, and every image with the next release;
   - the tools pinned in the Dockerfile arrive as a Dependabot pull request,
-    in `:dev` when it is merged and in the next release after that.
+    in `:dev` when it is merged and in the next release after that. Codex
+    updates require updating its version and both architecture checksums in
+    the Dockerfile, then rebuilding the image.
 - What you allow Claude Code or Codex to do inside the box. The image keeps your keys
   in your volume and drops every privilege it can, but anything with your
   kubeconfig can do what your kubeconfig can do.

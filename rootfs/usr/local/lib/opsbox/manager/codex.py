@@ -5,9 +5,12 @@ import base64
 import json
 import os
 import queue
+import sys
 import subprocess
+import tempfile
 import threading
 import time
+import traceback
 from pathlib import Path
 
 from .keys import Refused, read_env_file
@@ -159,6 +162,9 @@ class RemoteControl:
         self._lock = threading.Lock()
         self._command_lock = threading.Lock()
         self._wake = threading.Event()
+        self._stopped = threading.Event()
+        self._stopped.set()
+        self._active_command = None
         self._thread = None
         self._wanted = False
         self._reset = False
@@ -181,23 +187,49 @@ class RemoteControl:
         """Use the image's pinned package for the daemon as well as the CLI."""
         if self.binary != CODEX:
             return
-        current = self.home / "packages/app-server-daemon/current"
-        current.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if not current.exists() and not current.is_symlink():
-            current.symlink_to(Path(CODEX).parents[1], target_is_directory=True)
+        package = Path(CODEX).parents[1]
+        directory = self.home
+        for component in ("", "packages", "app-server-daemon"):
+            if component:
+                directory /= component
+            if directory.is_symlink():
+                raise ValueError("Codex package directories must not be symlinks.")
+            directory.mkdir(mode=0o700, exist_ok=True)
+        current = directory / "current"
+        if current.is_symlink() and current.readlink() == package:
+            return
+        with tempfile.TemporaryDirectory(dir=directory) as staging:
+            stage = Path(staging)
+            link = stage / "current"
+            link.symlink_to(package, target_is_directory=True)
+            old = stage / "previous"
+            if not current.is_symlink() and current.is_dir():
+                current.rename(old)
+            try:
+                link.replace(current)
+            except OSError:
+                if old.exists() and not current.exists():
+                    old.rename(current)
+                raise
 
     def start(self) -> None:
+        """Wake the supervisor, starting a fresh worker if necessary."""
         with self._lock:
             self._wanted = True
-            if self._thread is None:
+            self._stopped.clear()
+            if self._thread is None or not self._thread.is_alive():
                 self._thread = threading.Thread(target=self._loop, daemon=True)
                 self._thread.start()
             self._wake.set()
 
     def stop(self) -> None:
+        """Cancel a pending connection and wait briefly for the daemon to stop."""
         with self._lock:
             self._wanted = False
+            if self._active_command is not None:
+                self._active_command.kill()
             self._wake.set()
+        self._stopped.wait(timeout=8)
 
     def restart(self) -> bool:
         with self._lock:
@@ -219,22 +251,59 @@ class RemoteControl:
         except (OSError, ValueError, subprocess.SubprocessError):
             raise Refused("Couldn't stop Codex and clear its sign-in. Try again.") from None
 
-    def _run(self, *args: str, timeout: int = 65) -> dict:
+    def _run(self, *args: str, timeout: int = 15, interruptible: bool = False, json_output: bool = True) -> dict:
+        """Run a bounded Codex command and validate its JSON response."""
         settings = {**self.base_env, **os.environ, **read_env_file(self.env_file)}
-        result = subprocess.run(
+        report_stderr = args[:2] != ("remote-control", "pair")
+        with subprocess.Popen(
             [self.binary, *args], cwd=self.workdir, env=env(self.home, settings),
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout, check=True,
-        )
-        return json.loads(result.stdout)
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        ) as process:
+            if interruptible:
+                with self._lock:
+                    self._active_command = process
+                    if not self._wanted:
+                        process.kill()
+            try:
+                try:
+                    stdout, stderr = process.communicate(timeout=timeout)
+                except subprocess.TimeoutExpired as failed:
+                    process.kill()
+                    if report_stderr:
+                        self._report_stderr((failed.stderr or b"").decode(errors="replace"))
+                    raise
+                if process.returncode:
+                    if report_stderr:
+                        self._report_stderr(stderr)
+                    raise subprocess.CalledProcessError(process.returncode, args)
+            finally:
+                if interruptible:
+                    with self._lock:
+                        self._active_command = None
+        result = json.loads(stdout) if json_output else {}
+        if not isinstance(result, dict):
+            raise ValueError("Codex returned a non-object response.")
+        return result
+
+    def _report_stderr(self, stderr: str) -> None:
+        """Keep a short printable tail of daemon failures in the console."""
+        tail = "".join(ch for ch in stderr.strip()[-600:] if ch == "\n" or ch.isprintable())
+        if tail:
+            self.console.note(f"Codex: {tail}")
 
     def _stop_daemon(self) -> None:
         # Persist the disabled setting so a later interactive Codex invocation
         # cannot re-enable the relay just by auto-starting the daemon.
-        self._run("app-server", "daemon", "disable-remote-control")
-        self._run("remote-control", "stop", "--json")
+        try:
+            self._run("app-server", "daemon", "disable-remote-control", timeout=3, json_output=False)
+        finally:
+            self._run("remote-control", "stop", "--json", timeout=3)
 
     def _loop(self) -> None:
+        """Reconcile the desired daemon state, backing off when a command fails."""
+        retry = 1
         while True:
+            delay = 15
             try:
                 with self._command_lock:
                     with self._lock:
@@ -250,8 +319,8 @@ class RemoteControl:
                         self._package()
                         self._daemon_started = True
                         if self._state == "stopped" or self._state == "signed-out":
-                            self._note("backing-off", "Connecting Codex Remote Control…")
-                        result = self._run("remote-control", "start", "--json")
+                            self._note("starting", "Connecting Codex Remote Control…")
+                        result = self._run("remote-control", "start", "--json", interruptible=True)
                         if result.get("status") == "connected":
                             self._note("running", "Codex Remote Control connected.")
                         else:
@@ -260,9 +329,15 @@ class RemoteControl:
                         self._note("signed-out", "Sign in to ChatGPT to start Codex Remote Control.")
                     else:
                         self._note("stopped", "Codex Remote Control stopped.")
-            except (OSError, ValueError, subprocess.SubprocessError):
+                        with self._lock:
+                            if not self._wanted:
+                                self._stopped.set()
+                retry = 1
+            except Exception:
+                traceback.print_exc(file=sys.stderr)
                 self._note("backing-off", "Couldn't reach the Codex Remote Control daemon. Retrying…")
-            self._wake.wait(timeout=15)
+                delay, retry = retry, min(retry * 2, 60)
+            self._wake.wait(timeout=delay)
 
     def pair(self) -> str:
         """Return a short-lived code only to the authenticated requesting browser."""
@@ -270,7 +345,7 @@ class RemoteControl:
             raise Refused("Start Codex Remote Control before pairing a device.")
         try:
             with self._command_lock:
-                result = self._run("remote-control", "pair", "--json", timeout=42)
+                result = self._run("remote-control", "pair", "--json", timeout=8, interruptible=True)
             if isinstance(code := result.get("manualPairingCode"), str) and 0 < len(code) <= 128:
                 return code
         except (OSError, ValueError, subprocess.SubprocessError):
