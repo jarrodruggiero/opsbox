@@ -1,8 +1,9 @@
 # Publish :dev from main: every merge, and weekly.
 #
 # Every merge to main builds both architectures, tests each pushed image, and
-# tags the pair :dev, which moves, and :sha-<commit>, which doesn't. Point a box
-# at :dev to try what's merged, or at a sha- tag to know exactly what runs.
+# tags the pair :dev, which moves, and :sha-<commit>, which doesn't: only a
+# merge's build is given one, never the weekly rebuild of the same commit. Point
+# a box at :dev to try what's merged, or at a sha- tag to know exactly what runs.
 # Neither is ever a version or `latest`: those come only from a release tag
 # (release.yml).
 #
@@ -33,6 +34,9 @@ jobs:
   # nothing can pull it by name until `publish` has checked it.
   build:
     name: build (${{ matrix.arch }})
+    # Main only, a run started by hand included: this job logs in with
+    # packages:write and runs the checked-out code, so it never runs unmerged code.
+    if: github.ref == 'refs/heads/main'
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -138,8 +142,11 @@ jobs:
           BUILD: ${{ runner.temp }}/build
         run: |
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          docker buildx imagetools create \
-            --tag "$image:dev" --tag "$image:sha-${GITHUB_SHA::7}" \
+          tags=(--tag "$image:dev")
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            tags+=(--tag "$image:sha-${GITHUB_SHA::7}")
+          fi
+          docker buildx imagetools create "${tags[@]}" \
             "$image@$(cat "$BUILD/digest-amd64")" "$image@$(cat "$BUILD/digest-arm64")"
       # Information only, like CI's preview: it fails when the last release's
       # image can't be read, and must never fail the run.
@@ -154,7 +161,7 @@ jobs:
             echo "## :dev is ${GITHUB_SHA::7}"
             echo
             if [ -n "$version" ]; then
-              echo "A release now would be **$version**: \`git tag $version && git push origin $version\`"
+              echo "A release now would be **$version**: \`git tag $version $GITHUB_SHA && git push origin $version\`"
               echo
               cat "$BUILD/notes.md"
             else

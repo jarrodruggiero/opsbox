@@ -46,19 +46,42 @@ def test_only_a_release_tag_releases() -> None:
 
 
 def test_the_tag_is_checked_before_anything_is_built() -> None:
-    """A release tag, the newest one, on main: or nothing is built or tagged."""
+    """A release tag, unmoved, on main, the newest, the next number, after its predecessor: or nothing is built."""
     check = job(RELEASE, "check")
-    assert "^v[0-9]+\\.[0-9]+\\.[0-9]+$" in check
-    assert "sort -V | tail -n 1" in check and '[ "$TAG" != "$newest" ]' in check
-    assert 'git merge-base --is-ancestor "$TAG^{commit}" origin/main' in check
-    assert check.count("exit 1") == 3
+    for needed in (
+        "part='(0|[1-9][0-9]*)'",
+        '[ "$REF" != "refs/tags/$TAG" ]',
+        'sha=$(git rev-parse --verify "refs/tags/$TAG^{commit}")',
+        '[ "$sha" = "$RUN_SHA" ] || fail',
+        'git merge-base --is-ancestor "$sha" refs/remotes/origin/main',
+        "< MAJOR_VERSION)",
+        '[ "$TAG" = "$(tail -n 1 <<< "$tags")" ]',
+        '"$a.$b.$((c + 1))" | "$a.$((b + 1)).0" | "$((a + 1)).0.0") ;;',
+        'git merge-base --is-ancestor "refs/tags/$previous^{commit}" "$sha"',
+    ):
+        assert needed in check, needed
+    assert "origin/main\n" not in check.replace("refs/remotes/origin/main", ""), "a bare origin/main can be a tag"
     assert "    needs: check\n" in job(RELEASE, "build")
     assert "    needs: [check, build]\n" in job(RELEASE, "publish")
+    assert "    needs: [check, publish]\n" in job(RELEASE, "finish")
 
 
-def test_the_release_is_built_from_the_tag() -> None:
+def test_the_release_is_built_from_the_checked_commit() -> None:
+    """By hash: a branch named like the tag, or a tag moved since, can't swap what's built."""
     for name in ("build", "publish"):
-        assert "ref: ${{ needs.check.outputs.version }}" in job(RELEASE, name), name
+        assert "ref: ${{ needs.check.outputs.sha }}" in job(RELEASE, name), name
+
+
+def test_tagging_is_the_last_step_of_its_job() -> None:
+    """A re-run of what follows can't meet publish-image.sh's refusal of its own X.Y.Z."""
+    publish = job(RELEASE, "publish")
+    assert "publish-image.sh" in publish and "attest-build-provenance" not in publish
+    assert publish.index("publish-image.sh") > publish.index("name: Notes")
+    tagging = publish.split("name: Tag the image", 1)[1]
+    assert "\n      - " not in tagging, "a step after the tags could fail, and a re-run then meets them"
+    finish = job(RELEASE, "finish")
+    assert "attest-build-provenance" in finish and "gh release create" in finish
+    assert "subject-digest: ${{ needs.publish.outputs.digest }}" in finish
 
 
 def test_the_notes_compare_with_the_release_before_the_tag() -> None:
@@ -74,6 +97,12 @@ def test_dev_never_publishes_a_version_or_latest() -> None:
     assert "type=semver" not in DEV
     assert re.findall(r'--tag "\$image:([^"]+)"', DEV) == ["dev", "sha-${GITHUB_SHA::7}"]
     assert "latest" not in code(DEV)
+
+
+def test_dev_builds_main_only_and_a_sha_tag_only_for_a_merge() -> None:
+    """A run started by hand on a branch publishes nothing; the weekly one never moves a sha- tag."""
+    assert "    if: github.ref == 'refs/heads/main'\n" in job(DEV, "build")
+    assert 'if [ "$GITHUB_EVENT_NAME" = push ]; then\n            tags+=(--tag "$image:sha-' in DEV
 
 
 def test_dev_builds_on_merges_and_weekly() -> None:
