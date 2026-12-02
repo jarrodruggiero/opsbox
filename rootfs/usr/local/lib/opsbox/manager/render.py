@@ -297,12 +297,27 @@ def _question(ctx: dict) -> str:
     )
 
 
-def _conversation_row(ctx: dict, row: dict) -> str:
-    """One past conversation: what it was, where and when, and opening or closing it."""
-    fields = {"id": row["id"]}
-    held = row["held"]
+# A Codex conversation's state, when it isn't at rest on disk: the class its
+# status takes, its symbol and its word. Never colour alone.
+CODEX_THREAD_STATES = {
+    "idle": ("running", "\u25cf", "Open"),
+    "active": ("running", "\u25cf", "Working"),
+    "systemError": ("backing-off", "!", "Error"),
+}
+
+
+def _conversation_main(row: dict) -> str:
+    """What a conversation is, where and when, and the person's last prompt if there's one."""
     meta = " · ".join(part for part in (row["folder"], when_text(row["last_active"])) if part)
     name = e(row["title"]) if row["title"] else '<span class="untitled">Untitled</span>'
+    last = f'<div class="rowmeta lastprompt">Last: {e(row["last_prompt"])}</div>' if row.get("last_prompt") else ""
+    return f'<div class="rowmain"><div class="rowname">{name}</div><div class="rowmeta">{e(meta)}</div>{last}</div>'
+
+
+def _conversation_row(ctx: dict, row: dict) -> str:
+    """One of Claude's conversations, and opening or closing it."""
+    fields = {"id": row["id"]}
+    held = row["held"]
     if held is None:
         status = ""
         actions = _form(ctx, "/conversations/open", "Open", css="primary small", fields=fields)
@@ -318,26 +333,83 @@ def _conversation_row(ctx: dict, row: dict) -> str:
                     confirm="Close this conversation? It leaves the Claude app, and its transcript is kept.")
         )
     return (
-        f'<li class="row conversation" data-conversation="{e(row["id"])}"><div class="rowmain"><div class="rowname">{name}</div>'
-        f'<div class="rowmeta">{e(meta)}</div></div><div class="actions">{status}{actions}</div></li>'
+        f'<li class="row conversation" data-conversation="{e(row["id"])}">{_conversation_main(row)}'
+        f'<div class="actions">{status}{actions}</div></li>'
     )
 
 
-def _conversations(ctx: dict) -> str:
-    """The box's past conversations, newest first, and holding them open in the Claude app."""
-    listed = ctx["conversations"]
-    rows = "".join(_conversation_row(ctx, row) for row in listed["rows"])
-    listing = f'<ul class="rows">{rows}</ul>' if rows else '<p class="empty">No conversations yet.</p>'
+def _codex_conversation_row(ctx: dict, row: dict) -> str:
+    """One of Codex's conversations, and archiving it."""
+    status = ""
+    if row["state"] in CODEX_THREAD_STATES:
+        state, symbol, word = CODEX_THREAD_STATES[row["state"]]
+        status = (f'<span class="status state-{state}"><span class="symbol" aria-hidden="true">{symbol}</span>'
+                  f'<span class="word">{e(word)}</span></span>')
+    archive = _form(ctx, "/codex/conversations/archive", "Archive", css="secondary small", fields={"id": row["id"]},
+                    confirm="Archive this conversation? It leaves this list, and Codex keeps it in its archive.")
+    return (
+        f'<li class="row conversation" data-codex-conversation="{e(row["id"])}">{_conversation_main(row)}'
+        f'<div class="actions">{status}{archive}</div></li>'
+    )
+
+
+def _conversation_lists(listed: dict, row, is_open, ctx: dict, *, none_open: str) -> str:
+    """Open conversations, then the rest behind Show past conversations."""
+    open_rows = "".join(row(ctx, r) for r in listed["rows"] if is_open(r))
+    past_rows = [r for r in listed["rows"] if not is_open(r)]
+    if not open_rows and not past_rows:
+        return '<p class="empty">No conversations yet.</p>'
+    listing = f'<ul class="rows">{open_rows}</ul>' if open_rows else f'<p class="empty">{none_open}</p>'
+    if not past_rows:
+        return listing
     more = (
         f'<p class="more"><a href="/?conversations=all#conversations">Show all ({listed["more"]} more)</a></p>'
         if listed["more"] else ""
     )
     return (
-        '<section class="panel" id="conversations"><div class="panelhead"><div><h2>Conversations</h2>'
-        '<p class="sub">Open one to carry on in the Claude app. Open ones reopen when the box restarts.</p></div></div>'
-        f'{listing}{more}'
-        '<div class="termframe" id="conversation-frame" hidden></div>'
-        "</section>"
+        f'{listing}<details class="past"{" open" if ctx.get("conversations_all") else ""}><summary>Show past conversations ({len(past_rows) + listed["more"]})</summary>'
+        f'<ul class="rows">{"".join(row(ctx, r) for r in past_rows)}</ul>{more}</details>'
+    )
+
+
+def _conversations(ctx: dict) -> str:
+    """Each provider's conversations on its own tab: open ones first, then the rest."""
+    mode = ctx.get("mode", "claude")
+    panes = []
+    if mode in ("claude", "both"):
+        panes.append(("claude", "Claude Code", (
+            '<p class="sub">Open ones are in the Claude app, and reopen when the box restarts.</p>'
+            + _conversation_lists(ctx["conversations"], _conversation_row, lambda r: r["held"] is not None, ctx,
+                                  none_open="None open. Open a past one to carry on in the Claude app.")
+            + '<div class="termframe" id="conversation-frame" hidden></div>'
+        )))
+    if mode in ("codex", "both"):
+        listed = ctx.get("codex_conversations")
+        panes.append(("codex", "Codex", (
+            '<p class="sub">Open ones are loaded in Codex Remote Control.</p>'
+            + (_conversation_lists(listed, _codex_conversation_row, lambda r: r["state"] != "notLoaded", ctx,
+                                   none_open="None open.")
+               if listed is not None else
+               '<p class="empty">Codex\u2019s conversations show here while Codex Remote Control is running.</p>')
+        )))
+    tabs = ""
+    if len(panes) > 1:
+        tabs = '<div class="tabs" role="tablist" aria-label="Conversations">' + "".join(
+            f'<button type="button" role="tab" class="tab" id="conversations-tab-{name}" data-conversations-tab="{name}"'
+            f' aria-selected="{"false" if n else "true"}" aria-controls="conversations-{name}">{label}</button>'
+            for n, (name, label, _) in enumerate(panes)
+        ) + "</div>"
+    bodies = "".join(
+        f'<div id="conversations-{name}"'
+        + (f' role="tabpanel" aria-labelledby="conversations-tab-{name}"{" hidden" if n else ""}' if tabs else "")
+        + f">{body}</div>"
+        for n, (name, _, body) in enumerate(panes)
+    )
+    return (
+        '<section class="panel" id="conversations"><div class="panelhead"><div class="headgroup">'
+        '<h2><button type="button" class="disclosure" id="conversations-toggle" aria-expanded="true"'
+        ' aria-controls="conversations-body">Manage active conversations</button></h2>'
+        f'{tabs}</div></div><div id="conversations-body">{bodies}</div></section>'
     )
 
 
@@ -477,7 +549,7 @@ def _signed_in(ctx: dict) -> str:
     claude = _claude(ctx) if mode in ("claude", "both") else ""
     codex_account = _codex_account(ctx) if mode in ("codex", "both") else ""
     return (
-        f'<main>{_notices(ctx)}{signin}{_console(ctx)}{_conversations(ctx) if ctx.get("mode", "claude") in ("claude", "both") else ""}'
+        f'<main>{_notices(ctx)}{signin}{_console(ctx)}{_conversations(ctx)}'
         f'<div class="twoup">{_files(ctx)}{_environment(ctx)}</div>'
         f'<div class="twoup">{_ssh(ctx)}{_browsers(ctx)}</div>{claude}{codex_account}</main>'
         '<dialog id="confirm" aria-labelledby="confirm-text"><p id="confirm-text"></p>'

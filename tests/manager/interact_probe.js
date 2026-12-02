@@ -458,10 +458,66 @@
     ];
   }
 
+  // Manage active conversations: its tabs, its console, and folding it away,
+  // remembered across a reload.
+  function conversationsBox() {
+    var before = sessionStorage.getItem("conversations-probe-reloaded");
+    if (before) {
+      return [{ run: function () {
+        // What was seen before the reload, which started a new page and a new report.
+        Object.assign(report, JSON.parse(before));
+        report.afterReload = {
+          folded: byId("conversations-body").hidden,
+          expanded: byId("conversations-toggle").getAttribute("aria-expanded"),
+          codexSelected: byId("conversations-tab-codex").getAttribute("aria-selected"),
+          codexShown: !byId("conversations-codex").hidden,
+          claudeShown: !byId("conversations-claude").hidden
+        };
+        byId("conversations-toggle").click();
+        report.unfolded = !byId("conversations-body").hidden;
+      } }];
+    }
+    return [
+      { run: function () {
+        report.first = { claudeShown: !byId("conversations-claude").hidden, codexShown: !byId("conversations-codex").hidden };
+        document.querySelector("#conversations [data-console]").click();
+      }, pause: 400 },
+      { run: function () {
+        report.consoleOpened = !byId("conversation-frame").hidden;
+        byId("conversations-tab-codex").click();
+      } },
+      { run: function () {
+        report.onCodex = {
+          codexShown: !byId("conversations-codex").hidden,
+          claudeShown: !byId("conversations-claude").hidden,
+          codexSelected: byId("conversations-tab-codex").getAttribute("aria-selected"),
+          consolePutAway: byId("conversation-frame").hidden,
+          // The console box's own tabs are left alone.
+          remoteControlShown: !byId("pane-rc").hidden
+        };
+        byId("conversations-tab-codex").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+      } },
+      { run: function () {
+        report.afterArrow = { claudeShown: !byId("conversations-claude").hidden, focused: document.activeElement.id };
+        byId("conversations-tab-codex").click();
+        byId("conversations-toggle").click();
+      } },
+      { run: function () {
+        report.folded = {
+          hidden: byId("conversations-body").hidden,
+          expanded: byId("conversations-toggle").getAttribute("aria-expanded")
+        };
+        sessionStorage.setItem("conversations-probe-reloaded", JSON.stringify(report));
+        location.reload();
+      }, pause: 5000 }
+    ];
+  }
+
   window.addEventListener("load", function () {
     setTimeout(function () {
       var drive = document.querySelector("script[data-drive]").dataset.drive;
-      var drives = { uploads: uploadPage, "first-upload": firstUploadPage, providers: providerConsoles, "codex-finish": finishingCodex };
+      var drives = { uploads: uploadPage, "first-upload": firstUploadPage, providers: providerConsoles,
+                     "codex-finish": finishingCodex, conversations: conversationsBox };
       steps(drives[drive] ? drives[drive]() : document.querySelector("#code") ? signingInPage() : signedInPage());
     }, 200);
   });

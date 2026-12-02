@@ -130,10 +130,13 @@ def context(**overrides: object) -> dict:
             "rows": [
                 {"id": "0b6f6a3e-1c2d-4e5f-8a9b-0c1d2e3f4a5b", "title": "Why the nightly backup job of the photo library fails after the share moved \u2026",
                  "folder": "~/workspace/a-repository-with-a-long-name/and-a-deep/sub-directory", "last_active": 1762400000,
+                 "last_prompt": "and can you check the retention on the bucket too, the last run said it kept every snapshot…",
                  "held": {"state": "backing-off"}},
                 {"id": "1c7a7b4f-2d3e-4f60-9b0c-1d2e3f4a5b6c", "title": "averylongtitlewithnothingtobreakatbecauseitisallonewordandkeepsgoingforever",
                  "folder": "~/workspace", "last_active": 1762300000, "held": {"state": "running"}},
                 {"id": "2d8b8c50-3e4f-4071-8c1d-2e3f4a5b6c7d", "title": "", "folder": "", "last_active": 1762200000, "held": None},
+                {"id": "3e9c9d61-4f50-4182-9d2e-3f4a5b6c7d8e", "title": "A past one with a last prompt", "folder": "~/workspace",
+                 "last_active": 1762100000, "last_prompt": "averylonglastpromptwithnothingtobreakatbecauseitisallonewordandkeepsgoing", "held": None},
             ],
             "more": 37,
         },
@@ -142,6 +145,16 @@ def context(**overrides: object) -> dict:
     return ctx
 
 
+CODEX_CONVERSATIONS = {
+    "rows": [
+        {"id": "01a23725-8241-7223-a1c4-0eddf6b61851", "title": "Why the alert for the nightly backup fires twice every night after the…",
+         "folder": "~/workspace/a-repository-with-a-long-name/and-a-deep/sub-directory", "last_active": 1762400000, "state": "active"},
+        {"id": "01a23725-8241-7223-a1c4-0eddf6b61852", "title": "averylongtitlewithnothingtobreakatbecauseitisallonewordandkeepsgoingforever",
+         "folder": "~/workspace", "last_active": 1762300000, "state": "systemError"},
+        {"id": "01a23725-8241-7223-a1c4-0eddf6b61853", "title": "", "folder": "", "last_active": 1762200000, "state": "notLoaded"},
+    ],
+    "more": 12,
+}
 SIGNED_OUT = {"session": False, "csrf": "", "rc": {}, "ssh": {}, "files": [], "env": [], "browsers": [], "box": {"loggedIn": True, "owned": True},
               "conversations": {"rows": [], "more": 0}}
 SIGNING_IN = {"active": True, "mine": True, "url": "https://claude.com/cai/oauth/authorize?code=true&client_id=" + "f" * 36 + "&state=" + "s" * 43}
@@ -158,7 +171,11 @@ STATES = {
     "refused": context(**SIGNED_OUT, error="That's a different Claude account from the one this box uses."),
     "running": context(flash="Saved."),
     "both-providers": context(mode="both", codex_rc={"state": "running", "detail": "Codex Remote Control connected."},
-                              codex_signed_in=True),
+                              codex_signed_in=True, codex_conversations=CODEX_CONVERSATIONS),
+    # Past conversations unfolded, as Show all leaves them: rows behind the disclosure are measured too.
+    "conversations-all": context(conversations_all=True),
+    "codex-conversations": context(mode="codex", codex_rc={"state": "running", "detail": "Codex Remote Control connected."},
+                                   codex_signed_in=True, codex_conversations=CODEX_CONVERSATIONS, conversations_all=True),
     "asking": context(rc=RUNNING | {"state": "asking", "question": "Trust /home/opsbox/workspace-with-a-rather-long-name/and-a-long-subdirectory-under-it? [y/N]"}),
     "stopped": context(rc=RUNNING | {"state": "stopped", "restarts": 0, "last_exit": None}),
     "nothing-set": context(ssh={"set": False}, files=[], env=[]),
@@ -444,6 +461,22 @@ def test_controls_target_the_selected_provider_or_shell() -> None:
     post_paths = [path for method, path, _ in requests if method == "POST"]
     assert "/codex/restart" in post_paths and "/rc/restart" not in post_paths
     assert "/shell/restart" in post_paths
+
+
+def test_the_conversations_box_switches_tabs_and_folds_away() -> None:
+    """A tab per provider, without touching the console's tabs; folded and on Codex's tab, it stays so after a reload."""
+    report, requests, _ = in_a_real_browser(STATES["both-providers"], drive="conversations")
+    assert report["violations"] == []
+    assert report["first"] == {"claudeShown": True, "codexShown": False}
+    assert report["consoleOpened"] is True
+    assert report["onCodex"] == {"codexShown": True, "claudeShown": False, "codexSelected": "true",
+                                 "consolePutAway": True, "remoteControlShown": True}
+    assert report["afterArrow"] == {"claudeShown": True, "focused": "conversations-tab-claude"}
+    assert report["folded"] == {"hidden": True, "expanded": "false"}
+    assert report["afterReload"] == {"folded": True, "expanded": "false", "codexSelected": "true",
+                                     "codexShown": True, "claudeShown": False}
+    assert report["unfolded"] is True
+    assert [path for method, path, _ in requests if method == "GET" and path == "/"] == ["/", "/"]
 
 
 def upload_page() -> dict:

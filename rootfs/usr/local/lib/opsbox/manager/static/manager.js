@@ -752,6 +752,65 @@
     });
   }
 
+  /* ── Manage active conversations: folded away, and a tab per provider ─── */
+
+  // Remembered in this browser only, so a reload after Open or Archive keeps
+  // them. Storage can be missing (a private window): then nothing is remembered.
+  function remembered(key) {
+    try { return window.localStorage.getItem(key); } catch (err) { return null; }
+  }
+  function remember(key, value) {
+    try { window.localStorage.setItem(key, value); } catch (err) { /* not remembered */ }
+  }
+
+  var conversationsToggle = document.getElementById("conversations-toggle");
+  var conversationsBody = document.getElementById("conversations-body");
+  function foldConversations(folded) {
+    conversationsToggle.setAttribute("aria-expanded", folded ? "false" : "true");
+    conversationsBody.hidden = folded;
+    // A folded box holds no stream, like a hidden tab.
+    if (folded) { hideConversation(); }
+  }
+  if (conversationsToggle && conversationsBody) {
+    foldConversations(remembered("opsbox-conversations-folded") === "1");
+    conversationsToggle.addEventListener("click", function () {
+      var fold = conversationsToggle.getAttribute("aria-expanded") === "true";
+      foldConversations(fold);
+      remember("opsbox-conversations-folded", fold ? "1" : "0");
+    });
+  }
+
+  // Not [data-tab]: those are the console's.
+  var conversationTabs = {};
+  document.querySelectorAll("[data-conversations-tab]").forEach(function (tab) {
+    conversationTabs[tab.dataset.conversationsTab] = tab;
+  });
+  var conversationTabNames = Object.keys(conversationTabs);
+  function showConversations(name) {
+    conversationTabNames.forEach(function (other) {
+      conversationTabs[other].setAttribute("aria-selected", other === name ? "true" : "false");
+      document.getElementById(conversationTabs[other].getAttribute("aria-controls")).hidden = other !== name;
+    });
+    if (name !== "claude") { hideConversation(); }
+    remember("opsbox-conversations-tab", name);
+  }
+  if (conversationTabNames.length) {
+    var lastTab = remembered("opsbox-conversations-tab");
+    if (conversationTabs[lastTab]) { showConversations(lastTab); }
+    conversationTabNames.forEach(function (name) {
+      conversationTabs[name].addEventListener("click", function () { showConversations(name); });
+      conversationTabs[name].addEventListener("keydown", function (event) {
+        var delta = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+        if (!delta) { return; }
+        event.preventDefault();
+        var count = conversationTabNames.length;
+        var next = conversationTabNames[(conversationTabNames.indexOf(name) + delta + count) % count];
+        showConversations(next);
+        conversationTabs[next].focus();
+      });
+    });
+  }
+
   // Each listed conversation's state. One opened or ended elsewhere (/exit in
   // the app, another browser) changes which buttons the row needs: a reload.
   function applyConversations(held) {

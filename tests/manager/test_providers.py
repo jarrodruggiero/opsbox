@@ -9,9 +9,11 @@ import time
 from pathlib import Path
 
 import pytest
+from fake_codex_daemon import FakeDaemon
+from fake_codex_daemon import thread as codex_thread
 from webtest import Browser, StubRC, context_of, serve_box, sign_in
 
-from opsbox.manager import codex, render, web
+from opsbox.manager import codex, codex_threads, render, web
 from opsbox.manager.config import Config
 from opsbox.manager.sessions import session_id
 from opsbox.manager.supervisor import Console
@@ -370,8 +372,35 @@ def test_shell_restart_replaces_only_its_browser_shell(provider_box):
     assert box.rc.calls == ["start"]
 
 
-def test_a_codex_only_box_has_no_conversations(provider_box):
-    """Conversations are Claude's: on a Codex box nothing lists them, and nothing can open one."""
+def test_codex_conversations_are_listed_and_archived_from_the_page(provider_box):
+    """Through the daemon's socket: the page lists them, and archives only one it listed, with the page's token."""
+    box = provider_box
+    browser = Browser(box.port)
+    assert choose(browser, "codex").status == 303
+    assert sign_into_codex(browser).status == 303
+    first, second, never = (f"01a23725-8241-7223-a1c4-0eddf6b6185{n}" for n in range(3))
+    daemon = FakeDaemon(box.manager.codex_home, [
+        codex_thread(first, name="Fix the alert", cwd=str(box.home / "workspace"), state="idle", updated=200),
+        codex_thread(second, preview="older one", cwd="/elsewhere", updated=100),
+    ])
+    try:
+        box.manager.codex_threads = codex_threads.Threads(box.manager.codex_home)
+        assert browser.ctx()["codex_conversations"] == {"rows": [
+            {"id": first, "title": "Fix the alert", "folder": "~/workspace", "last_active": 200.0, "state": "idle"},
+            {"id": second, "title": "older one", "folder": "/elsewhere", "last_active": 100.0, "state": "notLoaded"},
+        ], "more": 0}
+        assert browser.post("/codex/conversations/archive", {"csrf": "wrong", "id": first}).status == 403
+        assert browser.post("/codex/conversations/archive", {"csrf": browser.csrf(), "id": never}).status == 400
+        assert browser.post("/codex/conversations/archive", {"csrf": browser.csrf(), "id": first}).status == 303
+        archived = [r["params"] for r in daemon.requests if r.get("method") == "thread/archive"]
+        assert archived == [{"threadId": first}]
+        assert [r["id"] for r in browser.ctx()["codex_conversations"]["rows"]] == [second]
+    finally:
+        daemon.stop()
+
+
+def test_a_codex_only_box_lists_only_codex_conversations(provider_box):
+    """Claude's conversations: on a Codex box nothing lists them, and nothing can open one. Codex's are listed instead."""
     box = provider_box
     folder = box.home / ".claude/projects/-home-opsbox-workspace"
     folder.mkdir(parents=True)
@@ -383,7 +412,11 @@ def test_a_codex_only_box_has_no_conversations(provider_box):
     assert sign_into_codex(browser).status == 303
     ctx = browser.ctx()
     assert ctx["conversations"] == {"rows": [], "more": 0}
-    assert 'id="conversations"' not in render.page(ctx)
+    page = render.page(ctx)
+    assert 'id="conversations-claude"' not in page and 'id="conversation-frame"' not in page
+    # No Remote Control daemon in the test, so nothing to list: it says why.
+    assert 'id="conversations-codex"' in page and "while Codex Remote Control is running" in page
+    assert 'role="tablist" aria-label="Conversations"' not in page
     for path in ("/conversations/open", "/conversations/close", "/conversations/input"):
         assert browser.post(path, {"csrf": browser.csrf(), "id": conversation}).status == 404, path
     assert box.resumed.opened == []
