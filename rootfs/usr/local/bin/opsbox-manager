@@ -7,6 +7,7 @@ import os
 import signal
 import sys
 import threading
+import traceback
 from pathlib import Path
 
 sys.path.insert(0, "/usr/local/lib")
@@ -54,17 +55,27 @@ def main() -> int:
     # Remote Control first: it needs no port, and a box that's already set up
     # keeps working even if the page can't listen.
     rc.start()
-    # The conversations that were open when the box stopped, each its own
-    # process: Remote Control doesn't bring these back, because it never ran them.
-    held.start()
-    # Away longer than Remote Control's window, the sessions it was serving
-    # don't come back with it: open them here instead.
-    if reopen:
-        console.note(f"Remote Control was away over {served.WINDOW // 3600} hours: reopening the {len(reopen)} conversations it was serving")
-        for conversation_id in reopen:
-            conversation = index.get(conversation_id)
-            if conversation is not None:
-                held.open(conversation)
+    try:
+        # The conversations that were open when the box stopped, each its own
+        # process: Remote Control doesn't bring these back, because it never ran them.
+        held.start()
+        # Away longer than Remote Control's window, the sessions it was serving
+        # don't come back with it: open them here instead.
+        if reopen:
+            count = "the conversation" if len(reopen) == 1 else f"the {len(reopen)} conversations"
+            console.note(f"Remote Control was away over {served.WINDOW // 3600} hours: reopening {count} it was serving")
+            for conversation_id in reopen:
+                conversation = index.get(conversation_id)
+                if conversation is not None:
+                    held.open(conversation)
+            # They're held now, and saved with the rest: a later start mustn't
+            # reopen one the person has closed since.
+            noted.clear()
+    except Exception as failed:
+        # Whatever went wrong, Remote Control and the page come up anyway: the
+        # page lists every conversation to open by hand.
+        traceback.print_exc(file=sys.stderr)
+        console.note(f"couldn't reopen conversations: {failed}")
     noted.start()
     done = threading.Event()
     port = int(os.environ.get("OPSBOX_MANAGER_PORT", "8080"))
@@ -81,8 +92,12 @@ def main() -> int:
 
     def stop(signum: int, frame: object) -> None:
         noted.stop()
-        rc.stop()
+        # Side by side: each can take seconds to exit, and Docker kills the
+        # container ten seconds after asking.
+        stopping = threading.Thread(target=rc.stop)
+        stopping.start()
         held.stop_all()
+        stopping.join()
         done.set()
         if server is not None:
             # shutdown() waits for serve_forever to return, so not from its own thread.

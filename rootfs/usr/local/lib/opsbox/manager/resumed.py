@@ -52,7 +52,8 @@ class Resumed:
         # missing one is dropped from the list.
         found = [c for c in map(self.index.get, self._saved()) if c is not None]
         with self._lock:
-            runners = [self._hold(conversation) for conversation in found]
+            # It runs again at each sign-in: one still held keeps its process.
+            runners = [self._hold(c) for c in found if not (c.id in self._held and self._held[c.id].active)]
             self._save()
         for runner in runners:
             runner.start()
@@ -61,10 +62,15 @@ class Resumed:
         """Hold *conversation* open in the app; the one already holding it, if any."""
         with self._lock:
             held = self._held.get(conversation.id)
-            if held is not None:
+            # One that has just ended (its on_end not run yet) is replaced, not handed back.
+            if held is not None and held.active:
                 return held
             runner = self._hold(conversation)
-            self._save()
+            try:
+                self._save()
+            except OSError:
+                del self._held[conversation.id]
+                raise
         runner.start()
         return runner
 
@@ -79,8 +85,10 @@ class Resumed:
             owner_file=self.owner_file,
             command=["--resume", conversation.id, "--remote-control"],
             name="the conversation",
-            on_end=lambda: self._ended(conversation.id),
+            questions=False,
         )
+        # Bound to this runner, so a late on_end can't drop a newer one.
+        runner.on_end = lambda: self._ended(conversation.id, runner)
         self._held[conversation.id] = runner
         return runner
 
@@ -95,12 +103,31 @@ class Resumed:
         runner.console.close()
         return True
 
+    def suspend(self) -> None:
+        """Stop every one and let go of them, keeping the list: the box is signing out,
+        and start() opens them again at the next sign-in."""
+        with self._lock:
+            runners = list(self._held.values())
+            self._held.clear()
+        self._stop(runners)
+        for runner in runners:
+            runner.console.close()
+
     def stop_all(self) -> None:
         """End every process at shutdown, and keep the list: they open again at the next start."""
         with self._lock:
             runners = list(self._held.values())
-        for runner in runners:
-            runner.stop()
+        self._stop(runners)
+
+    @staticmethod
+    def _stop(runners: list[RemoteControl]) -> None:
+        """Stop them all at once: each may take seconds to exit, and Docker kills
+        the lot ten seconds after asking."""
+        stopping = [threading.Thread(target=runner.stop) for runner in runners]
+        for thread in stopping:
+            thread.start()
+        for thread in stopping:
+            thread.join()
 
     def runner(self, conversation_id: str) -> RemoteControl | None:
         """The supervisor holding this conversation, or None."""
@@ -114,28 +141,38 @@ class Resumed:
         return {conversation_id: runner.status() for conversation_id, runner in held.items()}
 
     def _folder(self, conversation: Conversation) -> str:
-        """Where to resume it: the folder it began in, if that's still a folder in the box's home."""
+        """Where to resume it: the folder it began in, if that's still a folder under the box's home."""
         started = conversation.started_in
-        if started:
-            folder = Path(started)
-            # Only somewhere the box's own files are: a transcript is data a
-            # session wrote, and it decides where claude runs.
-            if folder.is_absolute() and folder.is_dir() and folder.resolve().is_relative_to(self.home.resolve()):
+        if not started or not Path(started).is_absolute():
+            return self.workdir
+        try:
+            folder = Path(started).resolve()
+            home = self.home.resolve()
+            # Only somewhere under the box's own home, never home itself, where
+            # Claude Code never keeps a trust answer: a transcript is data a
+            # session wrote, and it decides where claude runs. Resolved, so a
+            # link swapped in later can't move it.
+            if folder.is_dir() and folder != home and folder.is_relative_to(home):
                 return str(folder)
+        except (OSError, ValueError):
+            # ValueError: a name that can't be a path, a NUL or a lone surrogate.
+            pass
         return self.workdir
 
-    def _ended(self, conversation_id: str) -> None:
+    def _ended(self, conversation_id: str, runner: RemoteControl) -> None:
         """Its process exited cleanly: the person ended it in the app."""
         with self._lock:
-            runner = self._held.pop(conversation_id, None)
-            if runner is not None:
+            if self._held.get(conversation_id) is runner:
+                del self._held[conversation_id]
                 self._save()
+        # A console open on the page hears that it's over.
+        runner.console.close()
 
     def _saved(self) -> list[str]:
         """The ids in the file: well-formed ones only, in order, once each."""
         try:
             data = json.loads(self.path.read_text())
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return []
         ids = data.get("open") if isinstance(data, dict) else None
         if not isinstance(ids, list):

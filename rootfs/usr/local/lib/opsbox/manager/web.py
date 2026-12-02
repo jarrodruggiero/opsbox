@@ -63,7 +63,7 @@ import traceback
 import urllib.parse
 from pathlib import Path
 
-from . import claude, files, keys
+from . import claude, files, keys, served
 from .render import conversation_status
 from .sessions import _write_private, session_id
 from .supervisor import STATE_LABELS, detail_line
@@ -345,6 +345,9 @@ class Manager:
                     token = self.sessions.issue(label)
                     # It only wakes Remote Control; it never starts a second one.
                     self.rc.start()
+                    # What was open when the box was signed out opens again.
+                    if self.resumed is not None:
+                        self.resumed.start()
                     return token
                 browser = None
                 if ok:
@@ -365,8 +368,12 @@ class Manager:
                 self._clear_flow()
 
     def sign_box_out(self) -> None:
-        """Stop Remote Control, sign the box out of Claude, and end every browser's session."""
+        """Stop Remote Control and the conversations held open, sign the box out of Claude, and end every browser's session."""
         self.rc.stop()
+        # Each is a bridge to the Claude app in its own right, and would keep
+        # running on the sign-in it started with.
+        if self.resumed is not None:
+            self.resumed.suspend()
         claude.logout(claude=self.claude_path)
         self.forget_box_status()
         self.sessions.revoke_all()
@@ -568,11 +575,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         held = manager.resumed.status() if manager.resumed else {}
         listed = manager.index.refresh()
         everything = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("conversations") == ["all"]
-        shown = listed if everything else listed[:CONVERSATIONS_SHOWN]
+        # Held ones always, however old: their Close, Console and question are on their rows.
+        shown = listed if everything else [c for n, c in enumerate(listed) if n < CONVERSATIONS_SHOWN or c.id in held]
         home = str(manager.home)
         rows = []
         for c in shown:
-            folder = c.cwd or ""
+            # As titles are: valid JSON can hold half a character, which the page can't be encoded with.
+            folder = (c.cwd or "").encode("utf-8", "replace").decode("utf-8")
             if folder == home or folder.startswith(home + "/"):
                 folder = "~" + folder[len(home):]
             rows.append({"id": c.id, "title": c.title, "folder": folder, "last_active": c.last_active, "held": held.get(c.id)})
@@ -589,7 +598,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "login": {"active": self.manager.login is not None},
             "shell": {"open": shell is not None and shell.running()},
             "conversations": {
-                conversation_id: {"state": held["state"], "question": held["question"],
+                conversation_id: {"state": held["state"],
                                   "symbol": conversation_status(held["state"])[0],
                                   "word": conversation_status(held["state"])[1]}
                 for conversation_id, held in (self.manager.resumed.status() if self.manager.resumed else {}).items()
@@ -820,6 +829,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             conversation = index.get(form.get("id", "")) if index and resumed else None
             if conversation is None:
                 self._refuse(400, "That conversation isn't on this box.")
+            elif resumed.runner(conversation.id) is None and conversation.id in (served.live() or set()):
+                # Two processes appending to one transcript would interleave it.
+                self._refuse(409, "That conversation is already running, in the app or a shell.")
             else:
                 resumed.open(conversation)
                 self._redirect("opened")
@@ -828,17 +840,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self._redirect("closed")
             else:
                 self._refuse(400, "That conversation isn't open.")
-        elif path == "/conversations/answer":
-            runner = self._held(form.get("id", ""))
-            answer = form.get("answer")
-            if runner and answer in ("yes", "no") and runner.answer(answer == "yes", form.get("question", "")):
-                # No stops it, as it does Remote Control; a conversation stopped
-                # for good is a closed one, so it isn't reopened at the next start.
-                if answer == "no":
-                    manager.resumed.close(form.get("id", ""))
-                self._redirect("answered" if answer == "yes" else "closed")
-            else:
-                self._refuse(400, "That conversation isn't asking anything.")
         elif path == "/conversations/input":
             runner = self._held(form.get("id", ""))
             self._typed(runner.write if runner else None, form, "That conversation isn't open.")

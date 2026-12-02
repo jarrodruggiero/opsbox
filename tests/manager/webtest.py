@@ -61,7 +61,14 @@ class StubResumed:
     def __init__(self) -> None:
         self.opened: list[str] = []
         self.closed: list[str] = []
+        self.calls: list[str] = []
         self.held: dict[str, StubRC] = {}
+
+    def start(self) -> None:
+        self.calls.append("start")
+
+    def suspend(self) -> None:
+        self.calls.append("suspend")
 
     def open(self, conversation) -> StubRC:
         self.opened.append(conversation.id)

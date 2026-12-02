@@ -38,7 +38,7 @@ def ctx(**overrides) -> dict:
         "conversations": {
             "rows": [
                 {"id": HELD, "title": "Backup job fix", "folder": "~/workspace/home", "last_active": 1762400000,
-                 "held": {"state": "running", "question": None}},
+                 "held": {"state": "running"}},
                 {"id": CLOSED, "title": "", "folder": "", "last_active": 1762300000, "held": None},
             ],
             "more": 2,
@@ -373,18 +373,6 @@ def test_conversations_show_what_and_where_and_the_actions_that_fit() -> None:
     assert 'action="/conversations/open"' in closed and 'class="primary small">Open<' in closed
     assert "Untitled" in closed and "data-console" not in closed
     assert 'href="/?conversations=all#conversations">Show all (2 more)<' in section
-
-
-def test_a_conversation_asking_shows_its_words_and_yes_and_no() -> None:
-    quiet = render.page(ctx())
-    assert "data-conversation-question hidden" in quiet
-    rows = ctx()["conversations"]["rows"]
-    asking = {**rows[0], "held": {"state": "asking", "question": "Resume <from> summary? (y/n)"}}
-    page = render.page(ctx(conversations={"rows": [asking], "more": 0}))
-    assert "data-conversation-question hidden" not in page
-    assert "Resume &lt;from&gt; summary? (y/n)" in page and "<from>" not in page
-    assert page.count('name="question" value="Resume &lt;from&gt; summary? (y/n)"') == 2
-    assert ">Waiting for you<" in page
 
 
 def test_no_conversations_says_so() -> None:

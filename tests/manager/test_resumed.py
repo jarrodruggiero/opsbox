@@ -188,3 +188,108 @@ def _alive(pid: int) -> bool:
         return "Z" not in pathlib.Path(f"/proc/{pid}/stat").read_text().split()[2]
     except OSError:
         return True
+
+
+def test_a_restart_is_not_the_person_ending_it(box, monkeypatch):
+    """Even when SIGTERM makes it exit 0, a Restart starts it again and keeps it held."""
+    monkeypatch.setenv("FAKE_RESUME_TERM_EXIT", "0")
+    box.transcript(A)
+    resumed = box.make()
+    runner = resumed.open(resumed.index.get(A))
+    until(lambda: len(box.resumes()) == 1)
+    until(lambda: runner.status()["pid"] is not None)
+    assert runner.restart()
+    until(lambda: len(box.resumes()) == 2)
+    assert resumed.runner(A) is runner
+    assert json.loads(box.saved.read_text()) == {"open": [A]}
+
+
+def test_an_ended_conversation_closes_its_console_and_opens_afresh(box, monkeypatch):
+    """After /exit its console ends for any viewer, and Open starts a new one rather than handing back the old."""
+    monkeypatch.setenv("FAKE_RESUME_EXIT", "0")
+    box.transcript(A)
+    resumed = box.make()
+    first = resumed.open(resumed.index.get(A))
+    until(lambda: resumed.status() == {})
+    assert first.console.closed
+    second = resumed.open(resumed.index.get(A))
+    assert second is not first
+    until(lambda: len(box.resumes()) == 2)
+
+
+def test_a_late_end_leaves_a_newer_runner_alone(box):
+    """on_end is bound to its own runner: one that ended after a Close and a new Open drops nothing."""
+    box.transcript(A)
+    resumed = box.make()
+    old = resumed.open(resumed.index.get(A))
+    resumed.close(A)
+    new = resumed.open(resumed.index.get(A))
+    old.on_end()
+    assert resumed.runner(A) is new
+    assert json.loads(box.saved.read_text()) == {"open": [A]}
+
+
+def test_a_failed_save_leaves_nothing_half_open(box, monkeypatch):
+    """If the list can't be written, Open fails and nothing is held or started."""
+    box.transcript(A)
+    resumed = box.make()
+    conversation = resumed.index.get(A)
+
+    def full(*_args):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr("opsbox.manager.resumed._write_private", full)
+    with pytest.raises(OSError):
+        resumed.open(conversation)
+    assert resumed.status() == {}
+    time.sleep(0.3)
+    assert box.resumes() == []
+
+
+def test_its_output_is_never_taken_for_a_question(box, monkeypatch):
+    """A conversation's text can end in "(y/n)"; that's never offered as a Yes or No."""
+    monkeypatch.setenv("FAKE_RESUME_SAYS", "Shall I delete the volume? (y/n) ")
+    box.transcript(A)
+    resumed = box.make()
+    runner = resumed.open(resumed.index.get(A))
+    until(lambda: b"(y/n)" in runner.console.output())
+    time.sleep(0.3)
+    assert runner.status()["question"] is None and runner.status()["state"] == "running"
+
+
+def test_suspend_stops_them_keeps_the_list_and_start_brings_them_back(box):
+    """Signing the box out stops every one; signing in opens the same ones again, once each."""
+    box.transcript(A)
+    resumed = box.make()
+    runner = resumed.open(resumed.index.get(A))
+    until(lambda: len(box.resumes()) == 1)
+    pid = runner.status()["pid"]
+    resumed.suspend()
+    until(lambda: not _alive(pid))
+    assert resumed.status() == {} and runner.console.closed
+    assert json.loads(box.saved.read_text()) == {"open": [A]}
+    resumed.start()
+    resumed.start()
+    until(lambda: len(box.resumes()) == 2)
+    time.sleep(0.3)
+    assert len(box.resumes()) == 2, "a second start leaves the held one alone"
+
+
+def test_home_itself_and_unusable_names_resume_in_the_workspace(box):
+    """Home is never a working folder (no trust is kept there), and a name that can't be a path falls back."""
+    for cwd in (str(box.home), "/home/opsbox/\ud83d"):
+        box.transcript(A, cwd=cwd)
+        resumed = box.make()
+        assert resumed._folder(resumed.index.get(A)) == str(box.home / "workspace")
+
+
+def test_open_replaces_one_that_has_stopped_but_not_yet_gone(box):
+    """Between its process ending and on_end running, Open starts a new one rather than handing back the dead one."""
+    box.transcript(A)
+    resumed = box.make()
+    old = resumed.open(resumed.index.get(A))
+    until(lambda: len(box.resumes()) == 1)
+    old.stop()
+    new = resumed.open(resumed.index.get(A))
+    assert new is not old and resumed.runner(A) is new
+    until(lambda: len(box.resumes()) == 2)

@@ -9,7 +9,7 @@ import time
 import pytest
 
 from opsbox.manager import served
-from opsbox.manager.served import WINDOW, Served, project_folder, reconnects, serving, to_reopen
+from opsbox.manager.served import WINDOW, Served, live, project_folder, reconnects, serving, to_reopen
 
 A = "0b6f6a3e-1c2d-4e5f-8a9b-0c1d2e3f4a5b"
 B = "1c7a7b4f-2d3e-4f60-9b0c-1d2e3f4a5b6c"
@@ -66,13 +66,15 @@ def test_serving_lists_remote_control_s_own_children(fake_claude, monkeypatch) -
     assert serving(RC_PID, parent_of=PARENTS.get) == [A, B]
 
 
-@pytest.mark.parametrize("trouble", ["exit", "not json", "not a list", "no claude"])
+@pytest.mark.parametrize("trouble", ["exit", "not json", "nested", "not a list", "no claude"])
 def test_serving_says_when_it_cant_tell(fake_claude, monkeypatch, trouble) -> None:
     """None, never an empty list, when claude fails or says something unexpected."""
     if trouble == "exit":
         monkeypatch.setenv("FAKE_AGENTS_EXIT", "1")
     elif trouble == "not json":
         monkeypatch.setenv("FAKE_AGENTS", "Error: something")
+    elif trouble == "nested":
+        monkeypatch.setenv("FAKE_AGENTS", "[" * 100000 + "]" * 100000)
     elif trouble == "not a list":
         monkeypatch.setenv("FAKE_AGENTS", '{"pid": 62}')
     else:
@@ -94,14 +96,14 @@ def test_record_notes_what_is_served(fake_claude, monkeypatch, tmp_path) -> None
     assert note.last() == [A, B]
 
 
-@pytest.mark.parametrize("why", ["stopped", "signed-out", "no pid", "just started", "cant tell"])
+@pytest.mark.parametrize("why", ["stopped", "signed-out", "asking", "no pid", "just started", "cant tell"])
 def test_record_keeps_the_last_note_when_it_cant_tell(fake_claude, monkeypatch, tmp_path, why) -> None:
     """Remote Control down, just started, or claude failing: the last note stands, never an empty one."""
     path = tmp_path / "served.json"
     path.write_text(json.dumps({"at": 1.0, "open": [A]}))
     agents(monkeypatch, [])
     rc = StubRC(started_at=1000.0)
-    if why in ("stopped", "signed-out"):
+    if why in ("stopped", "signed-out", "asking"):
         rc.state = why
     elif why == "no pid":
         rc.pid = None
@@ -121,7 +123,7 @@ def test_after_settling_an_empty_list_is_a_real_answer(fake_claude, monkeypatch,
     assert json.loads(path.read_text())["open"] == []
 
 
-@pytest.mark.parametrize("content", ["", "not json", "[]", '{"open": "x"}', json.dumps({"open": [A, "nope", 5]})])
+@pytest.mark.parametrize("content", ["", "not json", "[" * 100000, "[]", '{"open": "x"}', json.dumps({"open": [A, "nope", 5]})])
 def test_last_reads_only_well_formed_ids(tmp_path, content) -> None:
     path = tmp_path / "served.json"
     path.write_text(content)
@@ -154,3 +156,61 @@ def test_a_start_reopens_the_note_only_when_remote_control_wont(tmp_path, age, r
         pointer.write_text("{}")
         os.utime(pointer, (now - age, now - age))
     assert to_reopen(Served(path, StubRC()), projects, "/home/opsbox/workspace", now=now) == reopened
+
+
+def test_an_answer_across_a_restart_is_thrown_away(fake_claude, monkeypatch, tmp_path) -> None:
+    """Remote Control restarted while claude was asked: its children went with it, so [] isn't an answer."""
+    path = tmp_path / "served.json"
+    path.write_text(json.dumps({"at": 1.0, "open": [A]}))
+    agents(monkeypatch, [])
+    rc = StubRC(started_at=1000.0)
+    calls = []
+
+    def status():
+        calls.append(1)
+        return {"state": "running", "pid": RC_PID if len(calls) == 1 else 77, "started_at": 1000.0}
+
+    rc.status = status
+    assert not Served(path, rc, parent_of=PARENTS.get, settle=900).record(now=9000.0)
+    assert json.loads(path.read_text())["open"] == [A]
+
+
+def test_clear_notes_nothing(tmp_path) -> None:
+    path = tmp_path / "served.json"
+    path.write_text(json.dumps({"at": 1.0, "open": [A, B]}))
+    note = Served(path, StubRC())
+    note.clear(now=5.0)
+    assert json.loads(path.read_text()) == {"at": 5.0, "open": []}
+    assert note.last() == []
+
+
+def test_the_loop_outlives_a_failed_write(fake_claude, monkeypatch, tmp_path) -> None:
+    """A full volume once doesn't end the noting for good."""
+    agents(monkeypatch, LISTED)
+    failures = []
+    real = served._write_private
+
+    def flaky(path, data):
+        if not failures:
+            failures.append(1)
+            raise OSError(28, "No space left on device")
+        real(path, data)
+
+    monkeypatch.setattr(served, "_write_private", flaky)
+    note = Served(tmp_path / "served.json", StubRC(), parent_of=PARENTS.get, settle=0, every=0.05)
+    note.start()
+    try:
+        deadline = time.monotonic() + 10
+        while not (tmp_path / "served.json").exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert failures and note.last() == [A, B]
+    finally:
+        note.stop()
+
+
+def test_live_lists_every_running_conversation(fake_claude, monkeypatch) -> None:
+    """Remote Control's, the manager's and a shell's alike; None when it can't tell."""
+    agents(monkeypatch, LISTED)
+    assert live() == {A, B, C, A.replace("0b", "0c", 1)}
+    monkeypatch.setenv("FAKE_AGENTS_EXIT", "1")
+    assert live() is None

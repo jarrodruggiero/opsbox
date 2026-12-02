@@ -208,7 +208,6 @@ def _conversation_row(ctx: dict, row: dict) -> str:
     if held is None:
         status = ""
         actions = _form(ctx, "/conversations/open", "Open", css="primary small", fields=fields)
-        question = ""
     else:
         symbol, word = conversation_status(held["state"])
         status = (
@@ -220,16 +219,9 @@ def _conversation_row(ctx: dict, row: dict) -> str:
             + _form(ctx, "/conversations/close", "Close", css="secondary small", fields=fields,
                     confirm="Close this conversation? It leaves the Claude app, and its transcript is kept.")
         )
-        asked = held.get("question")
-        question = (
-            f'<div class="callout" data-conversation-question{"" if asked else " hidden"}><p>{e(asked or "")}</p><div class="actions">'
-            f'{_form(ctx, "/conversations/answer", "Yes", css="primary small", fetch=True, fields={**fields, "answer": "yes", "question": asked or ""})}'
-            f'{_form(ctx, "/conversations/answer", "No", css="secondary small", fetch=True, fields={**fields, "answer": "no", "question": asked or ""})}'
-            "</div></div>"
-        )
     return (
         f'<li class="row conversation" data-conversation="{e(row["id"])}"><div class="rowmain"><div class="rowname">{name}</div>'
-        f'<div class="rowmeta">{e(meta)}</div></div><div class="actions">{status}{actions}</div>{question}</li>'
+        f'<div class="rowmeta">{e(meta)}</div></div><div class="actions">{status}{actions}</div></li>'
     )
 
 

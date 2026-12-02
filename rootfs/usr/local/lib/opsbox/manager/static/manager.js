@@ -690,10 +690,6 @@
       badge.className = "status state-" + now.state;
       badge.querySelector(".symbol").textContent = now.symbol;
       badge.querySelector(".word").textContent = now.word;
-      var asking = row.querySelector("[data-conversation-question]");
-      asking.hidden = !now.question;
-      asking.querySelector("p").textContent = now.question || "";
-      asking.querySelectorAll('input[name="question"]').forEach(function (field) { field.value = now.question || ""; });
     });
     return changed;
   }

@@ -48,6 +48,20 @@ claude.ai/code, and new sessions start in `~/workspace`.
 If the network drops for more than about 10 minutes, `claude remote-control`
 exits, and the manager starts it again.
 
+**Conversations** lists the box's past conversations, newest first. Open puts
+one back in the Claude app with its history: the manager runs
+`claude --resume <id> --remote-control` for it, with a console of its own for
+anything it asks at start. It stays open, through restarts too, until you close
+it on the page or `/exit` it in the app. A conversation already running, under
+Remote Control or in a shell, isn't opened twice.
+
+**After a long outage.** Restarted within four hours, Remote Control reconnects
+its own sessions. After that it starts afresh, and they drop out of the app. So
+every few minutes the manager notes which conversations Remote Control is
+serving, and when it starts after a longer outage it opens those itself. Each
+comes back as a new entry in the app, with its history; the old entry stays,
+offline.
+
 **The console** on the page is real. Its Remote Control tab is that process's own
 terminal, and its Shell tab is `bash` on the box as `opsbox`, in `~/workspace`.
 Each browser gets its own shell, which survives a reload, and closes after 12
