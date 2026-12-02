@@ -1,0 +1,156 @@
+"""Tests for opsbox.manager.served."""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import time
+
+import pytest
+
+from opsbox.manager import served
+from opsbox.manager.served import WINDOW, Served, project_folder, reconnects, serving, to_reopen
+
+A = "0b6f6a3e-1c2d-4e5f-8a9b-0c1d2e3f4a5b"
+B = "1c7a7b4f-2d3e-4f60-9b0c-1d2e3f4a5b6c"
+C = "2d8b8c50-3e4f-4071-8c1d-2e3f4a5b6c7d"
+RC_PID = 31
+# Which process is whose child: A and B are Remote Control's sessions, C is
+# one the manager holds open (its parent is the manager), 99 is gone.
+PARENTS = {62: RC_PID, 63: RC_PID, 70: 7}
+
+
+class StubRC:
+    def __init__(self, state="running", pid=RC_PID, started_at=0.0):
+        self.state, self.pid, self.started_at = state, pid, started_at
+
+    def status(self) -> dict:
+        return {"state": self.state, "pid": self.pid, "started_at": self.started_at}
+
+
+def agents(monkeypatch, entries) -> None:
+    monkeypatch.setenv("FAKE_AGENTS", json.dumps(entries))
+
+
+LISTED = [
+    {"pid": 62, "sessionId": A, "cwd": "/home/opsbox/workspace", "kind": "interactive", "status": "idle"},
+    {"pid": 63, "sessionId": B, "kind": "interactive", "status": "busy"},
+    {"pid": 70, "sessionId": C, "kind": "interactive", "status": "idle"},
+    {"pid": 99, "sessionId": A.replace("0b", "0c", 1)},
+    {"pid": 62, "sessionId": "cse_not-a-transcript"},
+    {"pid": "62", "sessionId": C},
+    "junk",
+]
+
+
+def test_project_folder_is_named_as_claude_code_names_it(tmp_path) -> None:
+    assert project_folder(tmp_path, "/home/opsbox/workspace") == tmp_path / "-home-opsbox-workspace"
+    assert project_folder(tmp_path, "/home/opsbox/my.repo_x") == tmp_path / "-home-opsbox-my-repo-x"
+
+
+@pytest.mark.parametrize(("age", "expected"), [(None, False), (60, True), (WINDOW - 60, True), (WINDOW + 60, False)])
+def test_reconnects_only_with_a_pointer_younger_than_the_window(tmp_path, age, expected) -> None:
+    """No pointer, or one past four hours, means Remote Control starts without its sessions."""
+    now = 1_800_000_000.0
+    if age is not None:
+        pointer = project_folder(tmp_path, "/home/opsbox/workspace") / "bridge-pointer.json"
+        pointer.parent.mkdir(parents=True)
+        pointer.write_text("{}")
+        os.utime(pointer, (now - age, now - age))
+    assert reconnects(tmp_path, "/home/opsbox/workspace", now=now) is expected
+
+
+def test_serving_lists_remote_control_s_own_children(fake_claude, monkeypatch) -> None:
+    """Only conversations whose process is Remote Control's child, by transcript id, once each."""
+    agents(monkeypatch, LISTED)
+    assert serving(RC_PID, parent_of=PARENTS.get) == [A, B]
+
+
+@pytest.mark.parametrize("trouble", ["exit", "not json", "not a list", "no claude"])
+def test_serving_says_when_it_cant_tell(fake_claude, monkeypatch, trouble) -> None:
+    """None, never an empty list, when claude fails or says something unexpected."""
+    if trouble == "exit":
+        monkeypatch.setenv("FAKE_AGENTS_EXIT", "1")
+    elif trouble == "not json":
+        monkeypatch.setenv("FAKE_AGENTS", "Error: something")
+    elif trouble == "not a list":
+        monkeypatch.setenv("FAKE_AGENTS", '{"pid": 62}')
+    else:
+        monkeypatch.setattr(served.claude_cli, "CLAUDE", "/nonexistent/claude")
+    assert serving(RC_PID, parent_of=PARENTS.get) is None
+
+
+def test_parent_reads_proc_or_says_none() -> None:
+    assert served.parent(2**22 + 12345) is None
+    if pathlib.Path("/proc/self/stat").exists():
+        assert served.parent(os.getpid()) == os.getppid()
+
+
+def test_record_notes_what_is_served(fake_claude, monkeypatch, tmp_path) -> None:
+    agents(monkeypatch, LISTED)
+    note = Served(tmp_path / "served.json", StubRC(), parent_of=PARENTS.get, settle=0)
+    assert note.record(now=5000.0)
+    assert json.loads((tmp_path / "served.json").read_text()) == {"at": 5000.0, "open": [A, B]}
+    assert note.last() == [A, B]
+
+
+@pytest.mark.parametrize("why", ["stopped", "signed-out", "no pid", "just started", "cant tell"])
+def test_record_keeps_the_last_note_when_it_cant_tell(fake_claude, monkeypatch, tmp_path, why) -> None:
+    """Remote Control down, just started, or claude failing: the last note stands, never an empty one."""
+    path = tmp_path / "served.json"
+    path.write_text(json.dumps({"at": 1.0, "open": [A]}))
+    agents(monkeypatch, [])
+    rc = StubRC(started_at=1000.0)
+    if why in ("stopped", "signed-out"):
+        rc.state = why
+    elif why == "no pid":
+        rc.pid = None
+    elif why == "cant tell":
+        monkeypatch.setenv("FAKE_AGENTS_EXIT", "1")
+    now = 1000.0 + (60 if why == "just started" else 5000)
+    assert not Served(path, rc, parent_of=PARENTS.get, settle=900).record(now=now)
+    assert json.loads(path.read_text())["open"] == [A]
+
+
+def test_after_settling_an_empty_list_is_a_real_answer(fake_claude, monkeypatch, tmp_path) -> None:
+    """Remote Control serving nothing, well after it started, is noted as nothing."""
+    path = tmp_path / "served.json"
+    path.write_text(json.dumps({"at": 1.0, "open": [A]}))
+    agents(monkeypatch, [])
+    assert Served(path, StubRC(started_at=1000.0), parent_of=PARENTS.get, settle=900).record(now=1000.0 + 901)
+    assert json.loads(path.read_text())["open"] == []
+
+
+@pytest.mark.parametrize("content", ["", "not json", "[]", '{"open": "x"}', json.dumps({"open": [A, "nope", 5]})])
+def test_last_reads_only_well_formed_ids(tmp_path, content) -> None:
+    path = tmp_path / "served.json"
+    path.write_text(content)
+    assert Served(path, StubRC()).last() == ([A] if "nope" in content else [])
+
+
+def test_the_loop_keeps_noting(fake_claude, monkeypatch, tmp_path) -> None:
+    agents(monkeypatch, LISTED)
+    note = Served(tmp_path / "served.json", StubRC(), parent_of=PARENTS.get, settle=0, every=0.05)
+    note.start()
+    try:
+        deadline = time.monotonic() + 10
+        while not (tmp_path / "served.json").exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert note.last() == [A, B]
+    finally:
+        note.stop()
+
+
+@pytest.mark.parametrize(("age", "reopened"), [(None, [A, B]), (60, []), (WINDOW + 60, [A, B])])
+def test_a_start_reopens_the_note_only_when_remote_control_wont(tmp_path, age, reopened) -> None:
+    """A fresh pointer: Remote Control brings them back, so nothing. None, or a stale one: the last note."""
+    now = 1_800_000_000.0
+    path = tmp_path / "served.json"
+    path.write_text(json.dumps({"at": 1.0, "open": [A, B]}))
+    projects = tmp_path / "projects"
+    if age is not None:
+        pointer = project_folder(projects, "/home/opsbox/workspace") / "bridge-pointer.json"
+        pointer.parent.mkdir(parents=True)
+        pointer.write_text("{}")
+        os.utime(pointer, (now - age, now - age))
+    assert to_reopen(Served(path, StubRC()), projects, "/home/opsbox/workspace", now=now) == reopened
