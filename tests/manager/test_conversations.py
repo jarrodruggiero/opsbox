@@ -121,6 +121,7 @@ def test_newest_timestamp_and_cwd_and_remote(tmp_path: pathlib.Path) -> None:
     c = convs[0]
     assert c.last_active == datetime.datetime(2026, 11, 20, 5, tzinfo=datetime.timezone.utc).timestamp()
     assert c.cwd == "/home/opsbox/workspace/other"
+    assert c.started_in == "/home/opsbox/workspace"
     assert c.remote == "cse_second"
 
 

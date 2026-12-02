@@ -193,6 +193,40 @@ def cmd_remote_control() -> int:
     return 0
 
 
+def cmd_resume_remote_control(conversation: str) -> int:
+    """Simulate `claude --resume <id> --remote-control`: an interactive session the app can reach.
+
+    Prints which conversation it resumed and where, appends the same to
+    FAKE_CLAUDE_LOG if set, then sleeps until killed. If FAKE_RESUME_EXIT is
+    set, it exits with that status after FAKE_RESUME_AFTER seconds (default 0.2),
+    as /exit from the app does with 0.
+    """
+    print(f"Resumed {conversation} in {os.getcwd()}", flush=True)
+    log = os.environ.get("FAKE_CLAUDE_LOG")
+    if log:
+        with open(log, "a") as f:
+            f.write(f"resume {conversation} {os.getcwd()}\n")
+    code = os.environ.get("FAKE_RESUME_EXIT")
+    if code is not None:
+        time.sleep(float(os.environ.get("FAKE_RESUME_AFTER", "0.2")))
+        return int(code)
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+def cmd_agents_json() -> int:
+    """Simulate `claude agents --json`: FAKE_AGENTS as given (default "[]"), or exit FAKE_AGENTS_EXIT."""
+    code = os.environ.get("FAKE_AGENTS_EXIT")
+    if code is not None:
+        return int(code)
+    print(os.environ.get("FAKE_AGENTS", "[]"), flush=True)
+    return 0
+
+
 def main() -> int:
     args = sys.argv[1:]
     if args[:2] == ["auth", "login"]:
@@ -201,8 +235,12 @@ def main() -> int:
         return cmd_auth_status()
     elif args[:2] == ["auth", "logout"]:
         return cmd_auth_logout()
+    elif args == ["agents", "--json"]:
+        return cmd_agents_json()
     elif args[:2] == ["remote-control"]:
         return cmd_remote_control()
+    elif len(args) == 3 and args[0] == "--resume" and args[2] == "--remote-control":
+        return cmd_resume_remote_control(args[1])
     else:
         return 64
 
