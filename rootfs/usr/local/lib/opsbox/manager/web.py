@@ -118,6 +118,7 @@ MESSAGES = {
     "restarted": "Restarted.",
     "opened": "Opened. It's in the Claude app.",
     "closed": "Closed.",
+    "archived": "Archived. Codex keeps it in its archive.",
 }
 
 SECURITY_HEADERS = {
@@ -205,6 +206,7 @@ class Manager:
         shells=None,
         index=None,
         resumed=None,
+        codex_threads=None,
         codex_rc=None,
         codex_console=None,
         codex_binary: str = codex.CODEX,
@@ -220,6 +222,7 @@ class Manager:
         self.shells = shells
         self.index = index
         self.resumed = resumed
+        self.codex_threads = codex_threads
         # Host names compare case-insensitively, and a list typed as
         # "a.home, b.home" means two names.
         self.hosts = [h.strip().lower() for h in hosts or [] if h.strip()]
@@ -800,6 +803,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "env": keys.env_rows() if session else [],
             "browsers": self._browsers(session) if session else [],
             "conversations": self._conversations() if session and self.manager.enabled("claude") else {"rows": [], "more": 0},
+            "codex_conversations": self._codex_conversations() if session and self.manager.enabled("codex") else None,
+            # Show all asked for every conversation: the past ones aren't folded away.
+            "conversations_all": self._everything(),
             "flash": flash,
             "error": error,
         }
@@ -817,18 +823,37 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return {"rows": [], "more": 0}
         held = manager.resumed.status() if manager.resumed else {}
         listed = manager.index.refresh()
-        everything = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("conversations") == ["all"]
         # Held ones always, however old: their Close, Console and question are on their rows.
-        shown = listed if everything else [c for n, c in enumerate(listed) if n < CONVERSATIONS_SHOWN or c.id in held]
-        home = str(manager.home)
-        rows = []
-        for c in shown:
-            # As titles are: valid JSON can hold half a character, which the page can't be encoded with.
-            folder = (c.cwd or "").encode("utf-8", "replace").decode("utf-8")
-            if folder == home or folder.startswith(home + "/"):
-                folder = "~" + folder[len(home):]
-            rows.append({"id": c.id, "title": c.title, "folder": folder, "last_active": c.last_active, "held": held.get(c.id)})
+        shown = listed if self._everything() else [c for n, c in enumerate(listed) if n < CONVERSATIONS_SHOWN or c.id in held]
+        rows = [{"id": c.id, "title": c.title, "last_prompt": c.last_prompt, "folder": self._folder(c.cwd),
+                 "last_active": c.last_active, "held": held.get(c.id)} for c in shown]
         return {"rows": rows, "more": len(listed) - len(shown)}
+
+    def _codex_conversations(self) -> dict | None:
+        """Codex's conversations, as _conversations lists Claude's; None while Remote Control's daemon is down."""
+        threads = self.manager.codex_threads.list() if self.manager.codex_threads else None
+        if threads is None:
+            return None
+        # Open ones always, however old, as for Claude's.
+        shown = threads if self._everything() else [
+            t for n, t in enumerate(threads) if n < CONVERSATIONS_SHOWN or t.state != "notLoaded"
+        ]
+        rows = [{"id": t.id, "title": t.title, "folder": self._folder(t.cwd), "last_active": t.last_active,
+                 "state": t.state} for t in shown]
+        return {"rows": rows, "more": len(threads) - len(shown)}
+
+    def _everything(self) -> bool:
+        """Whether the page asked for every conversation, ?conversations=all, not only the newest."""
+        return urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("conversations") == ["all"]
+
+    def _folder(self, path: str | None) -> str:
+        """A conversation's folder, with the box's home as ~."""
+        # As titles are: valid JSON can hold half a character, which the page can't be encoded with.
+        folder = (path or "").encode("utf-8", "replace").decode("utf-8")
+        home = str(self.manager.home)
+        if folder == home or folder.startswith(home + "/"):
+            folder = "~" + folder[len(home):]
+        return folder
 
     def _status(self, session: str) -> dict:
         """What manager.js needs to keep the page current without reloading it."""
@@ -1079,6 +1104,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if size:
                 manager.rc.resize(*size)
                 self._no_content()
+        elif path == "/codex/conversations/archive":
+            if manager.codex_threads is None:
+                self._refuse(400, "That conversation isn't on this box.")
+            else:
+                # Only an id Codex listed ever reaches it: codex_threads checks.
+                manager.codex_threads.archive(form.get("id", ""))
+                self._redirect("archived")
         elif path == "/codex/start":
             manager.codex_rc.start()
             self._redirect("started")

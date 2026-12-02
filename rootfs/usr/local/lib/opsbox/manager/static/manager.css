@@ -233,6 +233,35 @@ code.block + .rowmeta { margin-top: var(--sp-2); }
 /* A conversation's title is words, not a path. */
 .conversation .rowname { font-family: inherit; font-size: var(--fs-body); }
 .untitled { color: var(--muted); font-weight: 400; }
+.lastprompt { margin-top: 0.1rem; }
+
+/* The heading folds its box away: a heading still, with the arrow saying which way. */
+h2 > button.disclosure {
+  min-height: var(--control-small);
+  gap: var(--sp-2);
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: inherit;
+  font-weight: inherit;
+  letter-spacing: inherit;
+}
+h2 > button.disclosure::before {
+  content: "\25BE";
+  width: 1em;
+  color: var(--muted);
+}
+h2 > button.disclosure[aria-expanded="false"]::before { content: "\25B8"; }
+h2 > button.disclosure:active { transform: none; }
+
+/* Past conversations, behind their own disclosure under the open ones. */
+details.past { margin-top: var(--sp-3); }
+details.past > summary {
+  width: fit-content;
+  color: var(--accent);
+  font-size: var(--fs-small);
+  cursor: pointer;
+}
 .more { margin-top: var(--sp-2); font-size: var(--fs-small); }
 .more a { color: var(--accent); }
 

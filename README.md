@@ -70,12 +70,25 @@ The Claude Code tab streams the CLI's terminal, including its session display.
 The Codex tab shows the daemon's connection and retry messages. The manager
 retries remote connections after failures.
 
-**Conversations** lists the box's past Claude Code conversations, newest first. Open puts
-one back in the Claude app with its history: the manager runs
-`claude --resume <id> --remote-control` for it, with a console of its own for
-anything it asks at start. It stays open, through restarts too, until you close
-it on the page or `/exit` it in the app. A conversation already running, under
-Remote Control or in a shell, isn't opened twice.
+**Manage active conversations** has a tab for each provider. Each tab lists
+the open conversations first. The rest are under **Show past conversations**,
+newest first. The arrow by the heading folds the box away, and the page
+remembers that, and the tab, in this browser.
+
+- **Claude Code:** Open puts a conversation back in the Claude app with its
+  history. The manager runs `claude --resume <id> --remote-control` for it, with
+  a console of its own for anything it asks at start. It stays open, through
+  restarts too, until you close it on the page or `/exit` it in the app. A
+  conversation already running, under Remote Control or in a shell, isn't
+  opened twice.
+- **Claude Code titles:** a conversation's title is the name you gave it
+  (`/rename`, or a rename in claude.ai), then Claude's own title, then your first
+  prompt. Conversations the app started have no title from Claude on the box,
+  because the app keeps its titles on Anthropic's servers, so they show your
+  first prompt. Your last prompt is the line underneath.
+- **Codex:** lists Codex's conversations while Codex Remote Control is running,
+  from its daemon. Open ones are those the daemon has loaded. Archive moves a
+  conversation to Codex's archive, where it's kept.
 
 **After a long outage.** Restarted within four hours, Remote Control reconnects
 its own sessions. After that it starts afresh, and they drop out of the app. So

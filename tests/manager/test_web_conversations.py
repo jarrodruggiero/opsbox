@@ -35,10 +35,17 @@ def test_the_page_lists_conversations_with_their_folder_under_home(box) -> None:
     transcript(box, B, "Newer", cwd="/elsewhere", when="2026-11-21T03:04:05Z")
     browser = signed_in(box)
     rows = browser.ctx()["conversations"]["rows"]
-    assert [(r["id"], r["title"], r["folder"], r["held"]) for r in rows] == [
-        (B, "Newer", "/elsewhere", None),
-        (A, "Older", "~/workspace/home", None),
+    assert [(r["id"], r["title"], r["last_prompt"], r["folder"], r["held"]) for r in rows] == [
+        (B, "Newer", "hi", "/elsewhere", None),
+        (A, "Older", "hi", "~/workspace/home", None),
     ]
+
+
+def test_codex_conversations_are_not_on_a_claude_box(box) -> None:
+    """Neither listed nor archived: the route is Codex's, behind the same gate as Codex's other routes."""
+    browser = signed_in(box)
+    assert browser.ctx()["codex_conversations"] is None
+    assert browser.post("/codex/conversations/archive", {"csrf": browser.csrf(), "id": A}).status == 404
 
 
 def test_signed_out_the_page_lists_nothing(box) -> None:
