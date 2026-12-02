@@ -11,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, "/usr/local/lib")
 
-from opsbox.manager import keys, render, sessions, shell, supervisor, web  # noqa: E402
+from opsbox.manager import conversations, keys, render, resumed, served, sessions, shell, supervisor, web  # noqa: E402
 
 
 def mirror(console: supervisor.Console) -> None:
@@ -34,6 +34,11 @@ def main() -> int:
         console, workdir=workdir, args=["--spawn", "same-dir", *sys.argv[1:]],
         env_file=keys.env_path(), owner_file=state / "owner",
     )
+    index = conversations.Index(home / ".claude/projects")
+    held = resumed.Resumed(
+        state=state, home=home, workdir=workdir, index=index,
+        env_file=keys.env_path(), owner_file=state / "owner",
+    )
     manager = web.Manager(
         home=home, rc=rc, console=console,
         sessions=sessions.Sessions(state),
@@ -41,11 +46,26 @@ def main() -> int:
         static_dir=Path("/usr/local/lib/opsbox/manager/static"),
         hosts=os.environ.get("OPSBOX_MANAGER_HOSTS", "").split(","),
         shells=shell.Shells(workdir=workdir, env_file=keys.env_path()),
+        index=index, resumed=held,
     )
     manager.clear_stale_signins()
+    noted = served.Served(state / "served.json", rc)
+    reopen = served.to_reopen(noted, home / ".claude/projects", workdir)
     # Remote Control first: it needs no port, and a box that's already set up
     # keeps working even if the page can't listen.
     rc.start()
+    # The conversations that were open when the box stopped, each its own
+    # process: Remote Control doesn't bring these back, because it never ran them.
+    held.start()
+    # Away longer than Remote Control's window, the sessions it was serving
+    # don't come back with it: open them here instead.
+    if reopen:
+        console.note(f"Remote Control was away over {served.WINDOW // 3600} hours: reopening the {len(reopen)} conversations it was serving")
+        for conversation_id in reopen:
+            conversation = index.get(conversation_id)
+            if conversation is not None:
+                held.open(conversation)
+    noted.start()
     done = threading.Event()
     port = int(os.environ.get("OPSBOX_MANAGER_PORT", "8080"))
     try:
@@ -60,7 +80,9 @@ def main() -> int:
         print(f"opsbox-manager: serving on port {port}; open http://<this box's address>:{port}/", file=sys.stderr, flush=True)
 
     def stop(signum: int, frame: object) -> None:
+        noted.stop()
         rc.stop()
+        held.stop_all()
         done.set()
         if server is not None:
             # shutdown() waits for serve_forever to return, so not from its own thread.

@@ -9,6 +9,8 @@ import pytest
 from opsbox.manager import render
 from opsbox.manager.supervisor import STATE_LABELS
 
+HELD = "0b6f6a3e-1c2d-4e5f-8a9b-0c1d2e3f4a5b"
+CLOSED = "1c7a7b4f-2d3e-4f60-9b0c-1d2e3f4a5b6c"
 CHROME_WINDOWS = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
 
 
@@ -33,6 +35,14 @@ def ctx(**overrides) -> dict:
             {"id": "a" * 16, "label": CHROME_WINDOWS, "created": 1762400000, "expires": 1, "current": True},
             {"id": "b" * 16, "label": "curl/8", "created": 1762300000, "expires": 1, "current": False},
         ],
+        "conversations": {
+            "rows": [
+                {"id": HELD, "title": "Backup job fix", "folder": "~/workspace/home", "last_active": 1762400000,
+                 "held": {"state": "running", "question": None}},
+                {"id": CLOSED, "title": "", "folder": "", "last_active": 1762300000, "held": None},
+            ],
+            "more": 2,
+        },
     }
     context.update(overrides)
     return context
@@ -348,3 +358,35 @@ def test_the_upload_form_works_without_its_script() -> None:
     assert 'id="file-pickers" hidden' in form
     assert 'id="upload-result" role="status" hidden' in form
     assert "multiple" not in form
+
+
+def test_conversations_show_what_and_where_and_the_actions_that_fit() -> None:
+    """A held one says it's in the app, with Console and Close; any other offers Open."""
+    page = render.page(ctx())
+    section = page[page.index('id="conversations"'):page.index('id="files"')]
+    held = section[section.index(f'data-conversation="{HELD}"'):section.index(f'data-conversation="{CLOSED}"')]
+    closed = section[section.index(f'data-conversation="{CLOSED}"'):]
+    assert "Backup job fix" in held and "~/workspace/home · 6 Nov 2025" in held
+    assert ">In the app<" in held and f'data-console="{HELD}"' in held
+    assert 'action="/conversations/close"' in held and "its transcript is kept" in held
+    assert 'action="/conversations/open"' not in held
+    assert 'action="/conversations/open"' in closed and 'class="primary small">Open<' in closed
+    assert "Untitled" in closed and "data-console" not in closed
+    assert 'href="/?conversations=all#conversations">Show all (2 more)<' in section
+
+
+def test_a_conversation_asking_shows_its_words_and_yes_and_no() -> None:
+    quiet = render.page(ctx())
+    assert "data-conversation-question hidden" in quiet
+    rows = ctx()["conversations"]["rows"]
+    asking = {**rows[0], "held": {"state": "asking", "question": "Resume <from> summary? (y/n)"}}
+    page = render.page(ctx(conversations={"rows": [asking], "more": 0}))
+    assert "data-conversation-question hidden" not in page
+    assert "Resume &lt;from&gt; summary? (y/n)" in page and "<from>" not in page
+    assert page.count('name="question" value="Resume &lt;from&gt; summary? (y/n)"') == 2
+    assert ">Waiting for you<" in page
+
+
+def test_no_conversations_says_so() -> None:
+    page = render.page(ctx(conversations={"rows": [], "more": 0}))
+    assert "No conversations yet." in page and "Show all" not in page

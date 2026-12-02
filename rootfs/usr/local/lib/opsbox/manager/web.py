@@ -64,6 +64,7 @@ import urllib.parse
 from pathlib import Path
 
 from . import claude, files, keys
+from .render import conversation_status
 from .sessions import _write_private, session_id
 from .supervisor import STATE_LABELS, detail_line
 
@@ -109,6 +110,8 @@ MESSAGES = {
     "started": "Started.",
     "stopped": "Stopped.",
     "restarted": "Restarted.",
+    "opened": "Opened. It's in the Claude app.",
+    "closed": "Closed.",
 }
 
 SECURITY_HEADERS = {
@@ -128,7 +131,11 @@ SECURITY_HEADERS = {
 PRESESSION_SHAPE = re.compile(r"[A-Za-z0-9_-]{43}")
 # Keystrokes and terminal sizes: a line per key in the container's log would
 # bury everything else, and keystrokes are never its business.
-QUIET_ROUTES = {"/console/input", "/console/resize", "/shell/input", "/shell/resize"}
+QUIET_ROUTES = {"/console/input", "/console/resize", "/shell/input", "/shell/resize", "/conversations/input", "/conversations/resize"}
+
+# How many conversations the page lists before "Show all": the newest are the
+# ones worth reopening, and a box collects hundreds.
+CONVERSATIONS_SHOWN = 20
 WRONG_HOST = b"Use this box's address, or add the name to OPSBOX_MANAGER_HOSTS."
 
 
@@ -190,6 +197,8 @@ class Manager:
         claude_path: str | None = None,
         hosts: list[str] | None = None,
         shells=None,
+        index=None,
+        resumed=None,
     ) -> None:
         self.home = home
         self.rc = rc
@@ -199,6 +208,8 @@ class Manager:
         self.static_dir = static_dir
         self.claude_path = claude_path
         self.shells = shells
+        self.index = index
+        self.resumed = resumed
         # Host names compare case-insensitively, and a list typed as
         # "a.home, b.home" means two names.
         self.hosts = [h.strip().lower() for h in hosts or [] if h.strip()]
@@ -538,6 +549,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "files": files.listing() if session else [],
             "env": keys.env_rows() if session else [],
             "browsers": self._browsers(session) if session else [],
+            "conversations": self._conversations() if session else {"rows": [], "more": 0},
             "flash": flash,
             "error": error,
         }
@@ -547,6 +559,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """The signed-in browsers, with this one marked."""
         this = session_id(session)
         return [{**row, "current": row["id"] == this} for row in self.manager.sessions.list()]
+
+    def _conversations(self) -> dict:
+        """The newest conversations, or all of them on ?conversations=all, each with whether it's held open."""
+        manager = self.manager
+        if manager.index is None:
+            return {"rows": [], "more": 0}
+        held = manager.resumed.status() if manager.resumed else {}
+        listed = manager.index.refresh()
+        everything = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("conversations") == ["all"]
+        shown = listed if everything else listed[:CONVERSATIONS_SHOWN]
+        home = str(manager.home)
+        rows = []
+        for c in shown:
+            folder = c.cwd or ""
+            if folder == home or folder.startswith(home + "/"):
+                folder = "~" + folder[len(home):]
+            rows.append({"id": c.id, "title": c.title, "folder": folder, "last_active": c.last_active, "held": held.get(c.id)})
+        return {"rows": rows, "more": len(listed) - len(shown)}
 
     def _status(self, session: str) -> dict:
         """What manager.js needs to keep the page current without reloading it."""
@@ -558,6 +588,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "rc": {**rc, "symbol": symbol, "word": word, "detail": detail_line(rc)},
             "login": {"active": self.manager.login is not None},
             "shell": {"open": shell is not None and shell.running()},
+            "conversations": {
+                conversation_id: {"state": held["state"], "question": held["question"],
+                                  "symbol": conversation_status(held["state"])[0],
+                                  "word": conversation_status(held["state"])[1]}
+                for conversation_id, held in (self.manager.resumed.status() if self.manager.resumed else {}).items()
+            },
         }
 
     def _form(self) -> dict[str, str] | None:
@@ -633,8 +669,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self._json(401, {"error": "Sign in first."})
         elif path == "/shell/stream":
             self._shell_stream()
+        elif path == "/conversations/console":
+            token = self._session()
+            if not token:
+                self._json(401, {"error": "Sign in first."})
+                return
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            runner = self._held((query.get("id") or [""])[0])
+            if runner is None:
+                self._json(404, {"error": "That conversation isn't open."})
+                return
+            self._stream(runner.console, token, tell_end=True)
         else:
             self._text(404, b"Not found.")
+
+    def _held(self, conversation_id: str):
+        """The supervisor holding this conversation open, or None."""
+        resumed = self.manager.resumed
+        return resumed.runner(conversation_id) if resumed and conversation_id else None
 
     def _shell_stream(self) -> None:
         """This browser's shell, as server-sent events."""
@@ -761,6 +813,41 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if size:
                 if shell:
                     shell.resize(*size)
+                self._no_content()
+        elif path == "/conversations/open":
+            index, resumed = manager.index, manager.resumed
+            # Only a transcript the index lists ever reaches claude.
+            conversation = index.get(form.get("id", "")) if index and resumed else None
+            if conversation is None:
+                self._refuse(400, "That conversation isn't on this box.")
+            else:
+                resumed.open(conversation)
+                self._redirect("opened")
+        elif path == "/conversations/close":
+            if manager.resumed and manager.resumed.close(form.get("id", "")):
+                self._redirect("closed")
+            else:
+                self._refuse(400, "That conversation isn't open.")
+        elif path == "/conversations/answer":
+            runner = self._held(form.get("id", ""))
+            answer = form.get("answer")
+            if runner and answer in ("yes", "no") and runner.answer(answer == "yes", form.get("question", "")):
+                # No stops it, as it does Remote Control; a conversation stopped
+                # for good is a closed one, so it isn't reopened at the next start.
+                if answer == "no":
+                    manager.resumed.close(form.get("id", ""))
+                self._redirect("answered" if answer == "yes" else "closed")
+            else:
+                self._refuse(400, "That conversation isn't asking anything.")
+        elif path == "/conversations/input":
+            runner = self._held(form.get("id", ""))
+            self._typed(runner.write if runner else None, form, "That conversation isn't open.")
+        elif path == "/conversations/resize":
+            size = self._size(form)
+            runner = self._held(form.get("id", ""))
+            if size:
+                if runner:
+                    runner.resize(*size)
                 self._no_content()
         elif path == "/ssh/generate":
             keys.generate_ssh()

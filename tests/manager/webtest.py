@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from opsbox.manager import keys, web
+from opsbox.manager.conversations import Index
 from opsbox.manager.sessions import Sessions
 from opsbox.manager.shell import Shells
 from opsbox.manager.supervisor import Console
@@ -52,6 +53,31 @@ class StubRC:
 
     def status(self) -> dict:
         return {"state": "running", "restarts": 0, "last_exit": None, "started_at": 1.0, "pid": 1, "workdir": "/w", "question": None}
+
+
+class StubResumed:
+    """Records the conversations the page opened and closed, with a stub supervisor holding each."""
+
+    def __init__(self) -> None:
+        self.opened: list[str] = []
+        self.closed: list[str] = []
+        self.held: dict[str, StubRC] = {}
+
+    def open(self, conversation) -> StubRC:
+        self.opened.append(conversation.id)
+        return self.held.setdefault(conversation.id, StubRC())
+
+    def close(self, conversation_id: str) -> bool:
+        if self.held.pop(conversation_id, None) is None:
+            return False
+        self.closed.append(conversation_id)
+        return True
+
+    def runner(self, conversation_id: str):
+        return self.held.get(conversation_id)
+
+    def status(self) -> dict:
+        return {conversation_id: runner.status() for conversation_id, runner in self.held.items()}
 
 
 def render_stub(ctx: dict) -> str:
@@ -148,15 +174,17 @@ def serve_box(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, render=re
     (static / "manager.css").write_text("body {}")
     rc = StubRC()
     console = Console()
+    resumed = StubResumed()
     manager = web.Manager(
         home=home, rc=rc, console=console, sessions=Sessions(home / ".config/opsbox/manager"),
         render=render, static_dir=static, hosts=["opsbox.home"],
         shells=Shells(workdir=str(home / "workspace"), env_file=keys.env_path(), argv=["/bin/sh"]),
+        index=Index(home / ".claude/projects"), resumed=resumed,
     )
     server = web.serve(manager, host="127.0.0.1", port=0)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    yield SimpleNamespace(manager=manager, rc=rc, console=console, port=server.server_address[1], home=home)
+    yield SimpleNamespace(manager=manager, rc=rc, console=console, port=server.server_address[1], home=home, resumed=resumed)
     manager.shells.close_all()
     server.shutdown()
     server.server_close()
