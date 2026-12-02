@@ -75,9 +75,6 @@ from .sessions import _write_private, session_id
 from .supervisor import STATE_LABELS, detail_line
 
 MAX_BODY = 131072
-# How much of an upload to read at all. More than a file may be (files.save
-# refuses those), so an oversize file gets its reason rather than a reset connection.
-MAX_UPLOAD = 16 * files.MAX_FILE
 MAX_INPUT = 4096
 # A multipart body's parts (csrf, path, folder, file and room to spare), and the most any
 # one's headers need: parsing costs time before the csrf can even be checked.
@@ -758,6 +755,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "login": self._login(presession),
             "ssh": keys.describe_ssh() if session else {},
             "files": files.listing() if session else [],
+            "max_file_size_bytes": self.manager.config.max_file_size_bytes,
             "env": keys.env_rows() if session else [],
             "browsers": self._browsers(session) if session else [],
             "conversations": self._conversations() if session else {"rows": [], "more": 0},
@@ -1185,7 +1183,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except ValueError:
             self._text(411, b"Send a Content-Length.")
             return
-        if length < 0 or length > MAX_UPLOAD:
+        limit = self.manager.config.max_file_size_bytes
+        # The multipart body also includes headers, metadata and boundaries.
+        if length < 0 or length > limit + MAX_BODY:
             self._text(413, b"That's too much to send.")
             return
         body = self.rfile.read(length)
@@ -1204,6 +1204,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 fields.get("path", b"").decode("utf-8", errors="replace"),
                 fields.get("file", b""),
                 from_folder=from_folder,
+                max_file_size=limit,
             )
         except keys.Refused as refused:
             self._refuse(400, str(refused))

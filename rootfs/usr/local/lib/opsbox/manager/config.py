@@ -7,6 +7,7 @@ from pathlib import Path
 
 import yaml
 
+from .files import DEFAULT_MAX_FILE_SIZE
 from .keys import ENV_NAME, ENV_REFUSED, UNSAFE_IN_VALUE
 from .sessions import _write_private
 
@@ -32,8 +33,8 @@ class Config:
         if not isinstance(data, dict) or data.keys() - {"mode", "workdir", "manager", "environment", "api"}:
             raise ValueError("Expected only mode, workdir, manager, environment and api in the opsbox config.")
         manager = data.get("manager", {})
-        if not isinstance(manager, dict) or manager.keys() - {"port", "hosts"}:
-            raise ValueError("Expected only port and hosts under manager in the opsbox config.")
+        if not isinstance(manager, dict) or manager.keys() - {"port", "hosts", "max_file_size_bytes"}:
+            raise ValueError("Expected only port, hosts and max_file_size_bytes under manager in the opsbox config.")
         self.mode = os.environ.get("OPSBOX_MODE", data.get("mode"))
         if self.mode is not None and self.mode not in MODES:
             raise ValueError("Opsbox mode must be claude, codex or both.")
@@ -54,6 +55,13 @@ class Config:
         if not isinstance(hosts, list) or not all(isinstance(host, str) for host in hosts):
             raise ValueError("The opsbox manager hosts must be a list of names.")
         self.hosts = hosts
+        max_file_size = os.environ.get("OPSBOX_MAX_FILE_SIZE_BYTES", manager.get("max_file_size_bytes", DEFAULT_MAX_FILE_SIZE))
+        if isinstance(max_file_size, str) and max_file_size.isascii() and max_file_size.isdecimal() and len(max_file_size) <= 10:
+            max_file_size = int(max_file_size)
+        # Provisioning Content-Length accepts up to ten decimal digits.
+        if type(max_file_size) is not int or not 0 < max_file_size <= 9_999_999_999:
+            raise ValueError("The opsbox file upload limit must be between 1 and 9999999999 bytes.")
+        self.max_file_size_bytes = max_file_size
         api = data.get("api", {})
         if not isinstance(api, dict) or api.keys() - {"token_file"}:
             raise ValueError("Expected only token_file under api in the opsbox config.")

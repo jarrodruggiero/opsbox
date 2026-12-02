@@ -78,12 +78,13 @@ offline.
 
 The wizard creates or updates `~/.config/opsbox/config.yaml` inside the Home
 volume. Use [the example](config.yaml) to set the mode, working directory,
-manager port and host names, and environment defaults. Setting `mode` in
+manager port and host names, upload limit, and environment defaults. Setting `mode` in
 advance skips the provider selection step. Opsbox still asks for the selected
 providers' sign-ins.
 
 `OPSBOX_CONFIG` selects another file. `OPSBOX_MODE`, `OPSBOX_WORKDIR`,
-`OPSBOX_MANAGER_PORT`, and `OPSBOX_MANAGER_HOSTS` override their YAML settings.
+`OPSBOX_MANAGER_PORT`, `OPSBOX_MANAGER_HOSTS`, and `OPSBOX_MAX_FILE_SIZE_BYTES`
+override their YAML settings.
 Variables in YAML's `environment` are defaults for both providers and Shell.
 Container environment variables override those defaults, and values saved on
 the Environment page apply last. Restart the container after editing YAML.
@@ -174,12 +175,18 @@ mount the secret directory and atomically replace the token file inside it.
 
 | Resource | URL | PUT body | GET and PUT response |
 | --- | --- | --- | --- |
-| File | `/api/v1/files/<path>` | Raw bytes, `application/octet-stream`, up to 1 MiB | `path`, `size`, `revision` |
+| Upload limit | `/api/v1/limits` | GET only | `max_file_size_bytes` |
+| File | `/api/v1/files/<path>` | Raw bytes, `application/octet-stream` | `path`, `size`, `revision` |
 | Environment variable | `/api/v1/environment/<name>` | JSON such as `{"value":"Australia/Melbourne","hidden":false}` | `name`, `hidden`, `revision` |
 | SSH key | `/api/v1/ssh-key` | Empty | `public_key`, `fingerprint` |
 
 Use a home-relative path such as `.kube/config`. Percent-encode special
 characters in path segments. The API and manager page use the same storage.
+Both enforce `manager.max_file_size_bytes` per upload, which defaults to
+1 MiB (1,048,576 bytes). Set it in YAML or with `OPSBOX_MAX_FILE_SIZE_BYTES`,
+then restart opsbox. The limits endpoint reports the active value. The API
+returns HTTP 413 for oversized uploads. Existing files remain manageable
+after the limit is lowered.
 Files keep mode `0600`, and the file endpoint removes only managed uploads.
 Environment changes apply the next time a shell or provider starts. Names
 that look like credentials are hidden automatically. A hidden variable stays

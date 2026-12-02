@@ -110,6 +110,7 @@ def context(**overrides: object) -> dict:
         "rc": RUNNING,
         "login": {"active": False, "mine": False, "url": None},
         "ssh": {"set": True, "public": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "Qx7" * 14 + " opsbox", "fingerprint": "SHA256:" + "k3Y9" * 11},
+        "max_file_size_bytes": 1048576,
         "files": [
             {"path": "~/.kube/config", "size": 5512, "uploaded": 1762400000},
             {"path": "~/.config/a-tool-with-a-long-name/an-even-longer-directory-name/credentials-for-the-tool.json", "size": 118, "uploaded": 1762400000},

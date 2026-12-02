@@ -27,6 +27,7 @@ def ctx(**overrides) -> dict:
         "login": {"active": False, "mine": False, "url": None},
         "ssh": {"set": True, "public": "ssh-ed25519 AAAA opsbox", "fingerprint": "SHA256:abc"},
         "files": [{"path": "~/.kube/config", "size": 2048, "uploaded": 1762400000}],
+        "max_file_size_bytes": 2097152,
         "env": [
             {"name": "TZ", "hidden": False, "value": "UTC"},
             {"name": "GH_TOKEN", "hidden": True, "value": None},

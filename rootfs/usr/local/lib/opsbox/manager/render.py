@@ -19,7 +19,6 @@ from __future__ import annotations
 import html
 import time
 
-from .files import MAX_FILE
 from .supervisor import STATE_LABELS, detail_line
 
 # The mark: an isometric cube on the suite's 24 grid, stroked at 2 with round
@@ -354,7 +353,8 @@ def _files(ctx: dict) -> str:
     listing = f'<ul class="rows">{rows}</ul>' if rows else '<p class="empty">No files yet.</p>'
     return (
         '<section class="panel" id="files"><div class="panelhead"><h2>Upload files</h2></div>'
-        f'{listing}<form class="stacked" id="upload-form" method="post" action="/files" enctype="multipart/form-data" data-max-file="{MAX_FILE}">{_field(ctx["csrf"])}'
+        f'{listing}<form class="stacked" id="upload-form" method="post" action="/files" enctype="multipart/form-data" '
+        f'data-max-file="{ctx["max_file_size_bytes"]}">{_field(ctx["csrf"])}'
         '<div class="field"><label for="file-input">File</label><input id="file-input" type="file" name="file" required>'
         '<div class="pickers" id="file-pickers" hidden><button type="button" class="secondary" id="choose-files">Choose files</button>'
         '<button type="button" class="secondary" id="choose-folder">Choose folder</button>'

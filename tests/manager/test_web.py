@@ -274,13 +274,25 @@ def test_upload_refusals_say_why_on_the_page(box) -> None:
         ("/etc/passwd", b"data", "under the box's home"),
         ("~/.config/opsbox/manager/owner", b"data", "its own files"),
         ("~/empty", b"", "empty"),
-        ("~/big", b"x" * (files.MAX_FILE + 70000), "limit"),
+        ("~/big", b"x" * (files.DEFAULT_MAX_FILE_SIZE + 70000), "limit"),
     ):
         resp = browser.upload(path, data)
         assert resp.status in (400, 413), path
         assert message in context_of(resp)["error"], path
     assert not (box.home / "empty").exists() and not (box.home / "big").exists()
     assert box.manager.owner() == ("me@example.com", "org-1"), "an upload reached the owner file"
+
+
+def test_browser_upload_uses_the_configured_limit(box) -> None:
+    box.manager.config.max_file_size_bytes = 4
+    browser = Browser(box.port)
+    assert sign_in(browser).status == 303
+    assert browser.ctx()["max_file_size_bytes"] == 4
+    assert browser.upload("~/fits", b"1234").status == 303
+    rejected = browser.upload("~/too-big", b"12345")
+    assert rejected.status == 400
+    assert "4 byte limit" in context_of(rejected)["error"]
+    assert not (box.home / "too-big").exists()
 
 
 def test_an_empty_file_from_a_folder_is_kept_but_never_empties_one(box) -> None:

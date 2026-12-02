@@ -159,8 +159,14 @@ class Sessions:
 
     def revision(self, resource: str, value: bytes) -> str:
         """An opaque provisioning revision, stable across API token rotations."""
+        digest = self.revision_hash(resource)
+        digest.update(value)
+        return digest.hexdigest()
+
+    def revision_hash(self, resource: str) -> hmac.HMAC:
+        """Start a provisioning revision that can hash a file in chunks."""
         key = hmac.digest(self._secret(), b"opsbox provisioning v1", "sha256")
-        return hmac.new(key, resource.encode() + b"\0" + value, "sha256").hexdigest()
+        return hmac.new(key, resource.encode() + b"\0", "sha256")
 
     def check_csrf(self, token: str | None, value: str | None) -> bool:
         """Return True if *value* is a valid CSRF token for *token*."""

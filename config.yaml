@@ -12,6 +12,7 @@
 # manager:
 #   port: 8080                          # OPSBOX_MANAGER_PORT
 #   hosts: [opsbox.example.com]         # OPSBOX_MANAGER_HOSTS, comma-separated
+#   max_file_size_bytes: 1048576        # OPSBOX_MAX_FILE_SIZE_BYTES, per file
 # By default, the manager accepts IP addresses and localhost.
 
 # Provisioning API. Leave unset to keep it off.

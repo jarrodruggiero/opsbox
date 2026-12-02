@@ -41,7 +41,7 @@ def _authorize(request, token_file: Path) -> bool:
     return hmac.compare_digest(supplied, expected)
 
 
-def _body(request, content_type: str, maximum: int) -> bytes:
+def _body(request, content_type: str, maximum: int, *, too_large: str = "The request body is too large.") -> bytes:
     if request.headers.get_all("Transfer-Encoding"):
         raise BadRequest(400, "Use Content-Length for provisioning requests.")
     lengths = request.headers.get_all("Content-Length", [])
@@ -51,7 +51,7 @@ def _body(request, content_type: str, maximum: int) -> bytes:
         raise BadRequest(400, "Invalid Content-Length.")
     length = int(lengths[0])
     if length > maximum:
-        raise BadRequest(413, "The request body is too large.")
+        raise BadRequest(413, too_large)
     if request.headers.get_content_type() != content_type:
         raise BadRequest(415, f"Send {content_type}.")
     data = request.rfile.read(length)
@@ -83,17 +83,23 @@ def _file(request, name: str, token_file: Path) -> dict | None:
     if request.command == "DELETE":
         files.remove(name, missing_ok=True)
         return None
+    sessions = request.manager.sessions
+    resource = f"file/{name}"
     if request.command == "PUT":
-        data = _body(request, "application/octet-stream", files.MAX_FILE)
-        files.save(name, data, provisioning=True)
-    else:
-        data = files.content(name)
-        if data is None:
+        limit = request.manager.config.max_file_size_bytes
+        data = _body(request, "application/octet-stream", limit,
+                     too_large=f"The file exceeds the {limit} byte upload limit.")
+        files.save(name, data, provisioning=True, max_file_size=limit)
+        return {"path": name, "size": len(data), "revision": sessions.revision(resource, data)}
+    with files.open_managed(name) as file:
+        if file is None:
             raise BadRequest(404, "Managed file not found.")
-        if len(data) > files.MAX_FILE:
-            raise BadRequest(409, "The managed file exceeds the upload limit.")
-    revision = request.manager.sessions.revision(f"file/{name}", data)
-    return {"path": name, "size": len(data), "revision": revision}
+        digest = sessions.revision_hash(resource)
+        size = 0
+        while chunk := file.read(64 * 1024):
+            digest.update(chunk)
+            size += len(chunk)
+        return {"path": name, "size": size, "revision": digest.hexdigest()}
 
 
 def _environment(request, name: str) -> dict | None:
@@ -148,7 +154,12 @@ def serve(request, path: str) -> None:
             request._json(405, {"error": "Method not allowed."}, headers=(("Allow", ", ".join(METHODS)),))
             return
         resource, slash, identifier = path[len(PREFIX):].partition("/")
-        if resource == "files" and slash and identifier:
+        if resource == "limits" and not slash:
+            if request.command != "GET":
+                request._json(405, {"error": "Method not allowed."}, headers=(("Allow", "GET"),))
+                return
+            result = {"max_file_size_bytes": request.manager.config.max_file_size_bytes}
+        elif resource == "files" and slash and identifier:
             result = _file(request, _name(identifier), token_file)
         elif resource == "environment" and slash and identifier:
             result = _environment(request, _name(identifier))

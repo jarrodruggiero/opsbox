@@ -47,6 +47,7 @@ Environment:
                         $HOME/.config/opsbox/config.yaml).
   OPSBOX_MODE           choose claude, codex or both before setup.
   OPSBOX_API_TOKEN_FILE absolute path to the optional provisioning token.
+  OPSBOX_MAX_FILE_SIZE_BYTES maximum bytes per file upload (default 1048576).
   OPSBOX_WORKDIR        the directory sessions start in (default
                         $HOME/workspace). It must not be $HOME itself, because
                         Claude Code never saves a trust answer for the home
