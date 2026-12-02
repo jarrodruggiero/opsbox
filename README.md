@@ -225,6 +225,9 @@ of the repository would pass.
 - **To test the scripts:** `python3 -m pytest tests`.
 - **To test a built image:** `docker build -t opsbox:dev .`, then
   `OPSBOX_IMAGE=opsbox:dev python3 -m pytest tests/test_image.py`.
+- **To try a pull request on a real box:** add the `dev-image` label. Each push
+  then publishes `ghcr.io/jarrodruggiero/opsbox:pr-<number>` (amd64, after the
+  image tests pass). Point the box at it, and back at `:1` once it's merged.
 - **Keep `main` active.** GitHub turns off scheduled workflows in a public
   repository after 60 days without activity, and the weekly release is the only
   way gh, Claude Code, Helm and Debian fixes arrive. It emails first; turn the
