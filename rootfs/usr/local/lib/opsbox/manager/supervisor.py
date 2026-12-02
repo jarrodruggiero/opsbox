@@ -168,6 +168,7 @@ class RemoteControl:
         env_file: Path,
         claude: str | None = None,
         owner_file: Path | None = None,
+        base_env: dict[str, str] | None = None,
         backoff_start: float = 5.0,
         backoff_max: float = 60.0,
         stable_after: float = 300.0,
@@ -187,6 +188,7 @@ class RemoteControl:
         self.env_file = env_file
         self.claude = claude
         self.owner_file = owner_file
+        self.base_env = base_env or {}
         self.backoff_start = backoff_start
         self.backoff_max = backoff_max
         self.stable_after = stable_after
@@ -336,7 +338,7 @@ class RemoteControl:
 
             # b. Build env and start the process. Stop may have been clicked
             # while the sign-in was being checked, so look again under the lock.
-            env = {"TERM": "xterm-256color", "COLORTERM": "truecolor", **os.environ}
+            env = {"TERM": "xterm-256color", "COLORTERM": "truecolor", **self.base_env, **os.environ}
             env.update(read_env_file(self.env_file))
             with self._lock:
                 if not self._want:

@@ -1,0 +1,27 @@
+# Opsbox configuration example. Copy it to ~/.config/opsbox/config.yaml in
+# the container's Home volume, or set OPSBOX_CONFIG to another path.
+# The variables listed below override this file, which overrides the defaults.
+
+# Leave mode unset to choose in the setup wizard. An existing Claude owner
+# defaults to claude. Choices: claude, codex, both. Override: OPSBOX_MODE.
+# mode: both
+
+# Working directory for the manager's consoles. Override: OPSBOX_WORKDIR.
+# workdir: /home/opsbox/workspace
+
+# manager:
+#   port: 8080                          # OPSBOX_MANAGER_PORT
+#   hosts: [opsbox.example.com]         # OPSBOX_MANAGER_HOSTS, comma-separated
+# By default, the manager accepts IP addresses and localhost.
+
+# Provisioning API. Leave unset to keep it off.
+# api:
+#   token_file: /run/secrets/opsbox-api-token  # OPSBOX_API_TOKEN_FILE
+
+# Default environment for both providers and Shell. Quote each value.
+# Container variables and values saved in the manager take precedence.
+# Keep secrets in your container's secret injection or private opsbox Home.
+# environment:
+#   TZ: "Australia/Melbourne"
+#   DOCKER_HOST: "ssh://builder@build-vm.example.com"
+#   CLAUDE_REMOTE_CONTROL_SESSION_NAME_PREFIX: "opsbox"

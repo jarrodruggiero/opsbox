@@ -81,7 +81,7 @@ class Sessions:
     def _save(self, data: dict) -> None:
         _write_private(self.path, json.dumps(data))
 
-    def issue(self, label: str) -> str:
+    def issue(self, label: str, *, mode: str = "claude") -> str:
         """Create a new session and return its token."""
         token = secrets.token_urlsafe(32)
         now = int(time.time())
@@ -91,16 +91,18 @@ class Sessions:
                 "label": label[:120],
                 "created": now,
                 "expires": now + self.ttl_seconds,
+                "mode": mode,
             }
             self._save(data)
         return token
 
-    def valid(self, token: str | None) -> bool:
+    def valid(self, token: str | None, *, mode: str | None = None) -> bool:
         """Return True if *token* is a currently valid session."""
         if not token or len(token) > 256:
             return False
         with self._lock:
-            return _hash(token) in self._load()
+            entry = self._load().get(_hash(token))
+            return entry is not None and (mode is None or entry.get("mode", "claude") == mode)
 
     def revoke(self, token: str) -> None:
         """Remove the session identified by *token*."""
@@ -154,6 +156,11 @@ class Sessions:
     def csrf(self, token: str) -> str:
         """Return the CSRF value for *token*."""
         return hmac.new(self._secret(), token.encode(), "sha256").hexdigest()
+
+    def revision(self, resource: str, value: bytes) -> str:
+        """An opaque provisioning revision, stable across API token rotations."""
+        key = hmac.digest(self._secret(), b"opsbox provisioning v1", "sha256")
+        return hmac.new(key, resource.encode() + b"\0" + value, "sha256").hexdigest()
 
     def check_csrf(self, token: str | None, value: str | None) -> bool:
         """Return True if *value* is a valid CSRF token for *token*."""

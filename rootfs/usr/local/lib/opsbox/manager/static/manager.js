@@ -426,6 +426,7 @@
   function makeTerminal(pane, routes, hooks) {
     var term = new window.Terminal({
       cursorBlink: true,
+      disableStdin: !routes.input,
       fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace',
       fontSize: 13,
       scrollback: 5000,
@@ -472,13 +473,14 @@
       });
     }
     term.onData(function (data) {
-      if (replaying || (hooks.onType && hooks.onType(data))) { return; }
+      if (!routes.input || replaying || (hooks.onType && hooks.onType(data))) { return; }
       typed += data;
       send();
     });
 
     var resizing = null;
     term.onResize(function (size) {
+      if (!routes.resize) { return; }
       clearTimeout(resizing);
       resizing = setTimeout(function () {
         post(routes.resize, Object.assign({ cols: size.cols, rows: size.rows }, routes.fields)).catch(function () {});
@@ -516,26 +518,47 @@
     };
   }
 
-  var panes = { rc: document.getElementById("pane-rc"), shell: document.getElementById("pane-shell") };
-  var tabs = { rc: document.getElementById("tab-rc"), shell: document.getElementById("tab-shell") };
+  var panes = {};
+  var tabs = {};
+  var actions = {};
+  document.querySelectorAll("[data-tab]").forEach(function (tab) {
+    var name = tab.dataset.tab;
+    panes[name] = document.getElementById(tab.getAttribute("aria-controls"));
+    tabs[name] = tab;
+    actions[name] = document.getElementById(name + "-actions");
+  });
+  var names = Object.keys(tabs);
   var terminals = {};
-  var active = "rc";
+  var active = names[0];
+  var remoteStatus = {};
+  var pairing = document.getElementById("pair-result");
   var shellEnded = false;
   var shellOpening = false;
 
-  function openShell() {
+  function openShell(replace) {
+    if (shellOpening) { return; }
     var shell = terminals.shell;
+    var ended = shellEnded;
     shellEnded = false;
     shellOpening = true;
     shell.fit();
-    post("/shell/open", { cols: shell.term.cols, rows: shell.term.rows }).then(function (response) {
+    if (replace) { shell.disconnect(); }
+    post(replace ? "/shell/restart" : "/shell/open", { cols: shell.term.cols, rows: shell.term.rows }).then(function (response) {
       shellOpening = false;
       if (response.ok) {
-        shell.connect();
+        if (replace) { shell.term.reset(); }
+        if (active === "shell" && !document.hidden) { shell.connect(); }
       } else {
-        response.json().then(function (reply) { shell.term.write("\r\n" + reply.error + "\r\n"); });
+        shellEnded = ended;
+        response.json().then(function (reply) { notice(reply.error, true); });
+        refresh();
       }
-    }).catch(function () { shellOpening = false; });
+    }).catch(function () {
+      shellOpening = false;
+      shellEnded = ended;
+      notice("Couldn't reach the shell.", true);
+      refresh();
+    });
   }
 
   function shellGone() {
@@ -549,7 +572,7 @@
   function reconnect(status) {
     var current = terminals[active];
     if (!current || current.connected() || document.hidden) { return; }
-    if (active === "rc") {
+    if (active !== "shell") {
       current.connect();
     } else if (!shellEnded && !shellOpening) {
       if (status.shell.open) { current.connect(); } else { shellGone(); }
@@ -560,10 +583,13 @@
     if (terminals[name]) { return terminals[name]; }
     if (name === "rc") {
       terminals.rc = makeTerminal(panes.rc, { stream: "/console", input: "/console/input", resize: "/console/resize" }, {});
+    } else if (name === "codex") {
+      terminals.codex = makeTerminal(panes.codex, { stream: "/codex/console" }, {});
     } else {
       terminals.shell = makeTerminal(panes.shell, { stream: "/shell/stream", input: "/shell/input", resize: "/shell/resize" }, {
         onEnd: shellGone,
         onType: function (data) {
+          if (shellOpening) { return true; }
           if (!shellEnded) { return false; }
           if (data === "\r") { terminals.shell.term.reset(); openShell(); }
           return true;
@@ -575,10 +601,9 @@
 
   function show(name) {
     active = name;
-    // Start, Stop and Restart are Remote Control's, not the shell's.
-    document.getElementById("rc-actions").hidden = name !== "rc";
-    Object.keys(panes).forEach(function (other) {
+    names.forEach(function (other) {
       panes[other].hidden = other !== name;
+      actions[other].hidden = other !== name;
       tabs[other].setAttribute("aria-selected", other === name ? "true" : "false");
       // Only the visible terminal holds a stream: a browser allows six
       // connections to a server over plain HTTP, and every tab shares them.
@@ -589,19 +614,43 @@
     current.fit();
     if (name === "shell" && (isNew || !current.connected()) && !shellEnded) {
       openShell();
-    } else if (name === "rc") {
+    } else if (name !== "shell") {
       current.connect();
     }
+    showStatus();
     current.term.focus();
   }
 
-  if (panes.rc && window.Terminal) {
-    tabs.rc.addEventListener("click", function () { show("rc"); });
-    tabs.shell.addEventListener("click", function () { show("shell"); });
+  if (active && window.Terminal) {
+    names.forEach(function (name) {
+      tabs[name].addEventListener("click", function () { show(name); });
+      tabs[name].addEventListener("keydown", function (event) {
+        var delta = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+        if (!delta) { return; }
+        event.preventDefault();
+        var next = names[(names.indexOf(name) + delta + names.length) % names.length];
+        show(next);
+        tabs[next].focus();
+      });
+    });
+    document.getElementById("shell-restart").addEventListener("click", function () { openShell(true); });
+    if (pairing) {
+      var pairButton = document.getElementById("codex-pair");
+      pairButton.addEventListener("click", function () {
+        pairButton.disabled = true;
+        pairing.textContent = "Creating a pairing code…";
+        pairing.hidden = false;
+        post("/codex/pair", {}).then(function (response) { return response.json(); }).then(function (reply) {
+          pairing.textContent = reply.code ? "Enter " + reply.code + " in the ChatGPT app to pair this box." : reply.error;
+        }).catch(function () {
+          pairing.textContent = "Couldn't create a pairing code.";
+        }).finally(function () { pairButton.disabled = false; });
+      });
+    }
     window.addEventListener("resize", function () {
       if (terminals[active]) { terminals[active].fit(); }
     });
-    show("rc");
+    show(active);
     // The page opens with its forms in reach, not with the keyboard in a terminal.
     if (document.activeElement) { document.activeElement.blur(); }
 
@@ -610,7 +659,7 @@
       Object.keys(terminals).forEach(function (name) {
         if (document.hidden) {
           terminals[name].disconnect();
-        } else if (name === active && !(name === "shell" && shellEnded)) {
+        } else if (name === active && !(name === "shell" && (shellEnded || shellOpening))) {
           terminals[name].connect();
         }
       });
@@ -696,22 +745,45 @@
 
   /* ── keeping the state current, without a reload ───────────────────────── */
 
+  function showStatus() {
+    var badge = document.getElementById("rc-status");
+    var detail = document.getElementById("rc-detail");
+    var state = remoteStatus[active];
+    badge.hidden = detail.hidden = active === "shell";
+    if (state) {
+      badge.className = "status state-" + state.state;
+      badge.querySelector(".symbol").textContent = state.symbol;
+      badge.querySelector(".word").textContent = state.word;
+      detail.textContent = state.detail || "";
+    }
+    if (pairing && active !== "codex") { pairing.hidden = true; }
+    var question = document.getElementById("rc-question");
+    if (question) {
+      if (remoteStatus.rc) {
+        question.hidden = active !== "rc" || !remoteStatus.rc.question;
+      } else if (active !== "rc") {
+        question.hidden = true;
+      }
+    }
+  }
+
   function apply(status) {
     var rc = status.rc;
-    var badge = document.getElementById("rc-status");
-    badge.className = "status state-" + rc.state;
-    badge.querySelector(".symbol").textContent = rc.symbol;
-    badge.querySelector(".word").textContent = rc.word;
-    document.getElementById("rc-detail").textContent = rc.detail;
-    document.getElementById("rc-question").hidden = !rc.question;
-    document.getElementById("rc-question-text").textContent = rc.question || "";
+    remoteStatus = { rc: rc, codex: status.codex };
+    var questionText = document.getElementById("rc-question-text");
+    if (questionText) { questionText.textContent = rc.question || ""; }
     // What a click answers: the question on the screen, not whichever comes next.
     document.querySelectorAll('#rc-question input[name="question"]').forEach(function (field) {
       field.value = rc.question || "";
     });
-    document.querySelectorAll("[data-show]").forEach(function (form) {
-      form.hidden = form.dataset.show.split(" ").indexOf(rc.state) < 0;
+    names.forEach(function (name) {
+      if (!remoteStatus[name]) { return; }
+      actions[name].querySelectorAll("[data-show]").forEach(function (control) {
+        control.hidden = !control.dataset.show.split(" ").includes(remoteStatus[name].state);
+      });
     });
+    if (pairing && status.codex.state !== "running") { pairing.hidden = true; pairing.textContent = ""; }
+    showStatus();
     reconnect(status);
     // Only a status that lists them can say one changed: reloading on a status
     // without the list would reload for ever.
@@ -719,7 +791,9 @@
     // "Couldn't tell" isn't a change: reloading on one failed check would lose
     // whatever is half typed.
     var signedIn = status.box.loggedIn ? "1" : "0";
-    if (!status.box.unknown && signedIn !== document.body.dataset.signedIn && !dialog.open) { location.reload(); }
+    var codexSignedIn = status.codexSignedIn ? "1" : "0";
+    if ((!status.box.unknown && signedIn !== document.body.dataset.signedIn ||
+         codexSignedIn !== document.body.dataset.signedCodex) && !dialog.open) { location.reload(); }
   }
 
   // One at a time: a slow answer must not pile up polls until they hold all the

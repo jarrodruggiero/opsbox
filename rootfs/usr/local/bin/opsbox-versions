@@ -19,6 +19,7 @@ import sys
 TOOLS: dict[str, list[str]] = {
     "claude": ["claude", "--version"],
     "cilium": ["cilium", "version", "--client"],
+    "codex": ["codex", "--version"],
     "docker": ["docker", "--version"],
     "docker-buildx": ["docker", "buildx", "version"],
     "docker-compose": ["docker", "compose", "version"],

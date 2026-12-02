@@ -12,10 +12,13 @@ a shell on the box and read it there.
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
 import re
 import subprocess
+import tempfile
 import threading
 from pathlib import Path
 
@@ -27,6 +30,7 @@ SSH_KEYGEN = "/usr/bin/ssh-keygen"
 # Two saves at once would each read the file, and the second write would drop
 # the first one's change.
 _ENV_LOCK = threading.Lock()
+_SSH_LOCK = threading.RLock()
 
 ENV_REFUSED: dict[str, str] = {
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "It turns Remote Control off.",
@@ -35,6 +39,8 @@ ENV_REFUSED: dict[str, str] = {
     "ANTHROPIC_AUTH_TOKEN": "Remote Control needs a claude.ai sign-in, not a token.",
     "CLAUDE_CODE_OAUTH_TOKEN": "Remote Control needs a claude.ai sign-in, not a setup token.",
     "CLAUDE_CONFIG_DIR": "It moves Claude Code away from the box's sign-in.",
+    "CODEX_HOME": "It moves Codex away from the box's sign-in.",
+    "CODEX_ACCESS_TOKEN": "Codex Remote Control uses a ChatGPT sign-in.",
     "HOME": "Everything on the box, its sign-in included, lives under it.",
 }
 
@@ -68,46 +74,65 @@ def ssh_key_path() -> Path:
 
 def generate_ssh() -> None:
     """Generate an Ed25519 key pair on the box."""
-    path = ssh_key_path()
-    if path.exists():
-        raise Refused("There is already an SSH key; remove it first.")
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    try:
-        subprocess.run(
-            [SSH_KEYGEN, "-q", "-t", "ed25519", "-N", "", "-C", "opsbox", "-f", str(path)],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            check=True,
-            timeout=30,
-        )
-    except (OSError, subprocess.SubprocessError):
-        raise Refused("ssh-keygen couldn't make the key.") from None
+    with _SSH_LOCK:
+        path = ssh_key_path()
+        if path.parent.is_symlink():
+            raise Refused("The SSH directory must be inside the box's home.")
+        if path.exists() or path.is_symlink():
+            raise Refused("There is already an SSH key; remove it first.")
+        try:
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=path.parent) as directory:
+                staged = Path(directory) / path.name
+                subprocess.run(
+                    [SSH_KEYGEN, "-q", "-t", "ed25519", "-N", "", "-C", "opsbox", "-f", str(staged)],
+                    stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=30,
+                )
+                staged.with_suffix(".pub").replace(path.with_suffix(".pub"))
+                staged.replace(path)
+        except (OSError, subprocess.SubprocessError):
+            raise Refused("ssh-keygen couldn't make the key.") from None
 
 
 def remove_ssh() -> None:
     """Delete the key pair."""
-    path = ssh_key_path()
-    path.unlink(missing_ok=True)
-    path.with_suffix(".pub").unlink(missing_ok=True)
+    with _SSH_LOCK:
+        path = ssh_key_path()
+        if path.parent.is_symlink():
+            raise Refused("The SSH directory must be inside the box's home.")
+        path.unlink(missing_ok=True)
+        path.with_suffix(".pub").unlink(missing_ok=True)
 
 
 def describe_ssh() -> dict:
     """Whether there is a key, and its public half and fingerprint: never the private half."""
-    info: dict = {"set": ssh_key_path().exists()}
-    public = ssh_key_path().with_suffix(".pub")
-    if not info["set"]:
-        return info
-    # Anything can be uploaded here, and one odd file mustn't take the whole page down.
-    try:
-        info["public"] = public.read_text(errors="replace").strip()
-        fields = subprocess.run(
-            [SSH_KEYGEN, "-lf", str(public)], capture_output=True, text=True, errors="replace", timeout=30
-        ).stdout.split()
-    except (OSError, subprocess.SubprocessError):
-        return info
-    if len(fields) >= 2:
-        info["fingerprint"] = fields[1]
-    return info
+    with _SSH_LOCK:
+        path = ssh_key_path()
+        info = {"set": path.exists() or path.is_symlink()}
+        if path.parent.is_symlink() or path.is_symlink() or not path.is_file():
+            return info
+        # Derive the public key from the active private key. A file named .pub
+        # might have been replaced with something private or be out of date.
+        try:
+            result = subprocess.run(
+                [SSH_KEYGEN, "-y", "-P", "", "-f", str(path)],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True, timeout=10,
+            )
+            algorithm, encoded, *_ = result.stdout.split(maxsplit=2)
+            blob = base64.b64decode(encoded, validate=True)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return info
+        fingerprint = base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+        return {**info, "public": f"{algorithm} {encoded}", "fingerprint": f"SHA256:{fingerprint}"}
+
+
+def ensure_ssh() -> dict:
+    """Create the key if absent, and return public metadata for the installed key."""
+    with _SSH_LOCK:
+        path = ssh_key_path()
+        if not path.exists() and not path.is_symlink():
+            generate_ssh()
+        return describe_ssh()
 
 
 def env_path() -> Path:
@@ -178,8 +203,9 @@ def env_rows() -> list[dict]:
     Decided here as well as when saving: the file may have been written by an
     older version or by hand, and a list that can't be read hides everything.
     """
-    env = _read_env()
-    listed = _read_hidden()
+    with _ENV_LOCK:
+        env = _read_env()
+        listed = _read_hidden()
     rows = []
     for name in sorted(env):
         hidden = listed is None or name in listed or _looks_secret(name, env[name])
@@ -187,7 +213,17 @@ def env_rows() -> list[dict]:
     return rows
 
 
-def set_env(name: str, value: str, *, hidden: bool = False) -> None:
+def env_value(name: str) -> tuple[str, bool] | None:
+    """Read a saved value and its visibility together for the provisioning API."""
+    with _ENV_LOCK:
+        value = _read_env().get(name)
+        if value is None:
+            return None
+        listed = _read_hidden()
+        return value, listed is None or name in listed or _looks_secret(name, value)
+
+
+def set_env(name: str, value: str, *, hidden: bool = False) -> tuple[str, bool]:
     """Save a setting, refusing a bad name or value with the reason.
 
     Once hidden it stays hidden: a rotated token saved without ticking the box
@@ -211,6 +247,7 @@ def set_env(name: str, value: str, *, hidden: bool = False) -> None:
         if hidden or _looks_secret(name, value):
             names.add(name)
         _save(env, names)
+        return value, name in names
 
 
 def remove_env(name: str) -> None:
@@ -219,4 +256,8 @@ def remove_env(name: str) -> None:
         env = _read_env()
         env.pop(name, None)
         listed = _read_hidden()
-        _save(env, set(env) if listed is None else listed)
+        names = set(env) if listed is None else listed & env.keys()
+        # Remove the value before its hidden marker. A failed removal must
+        # leave that marker in place as long as the old value is still there.
+        _write_private(env_path(), "".join(f"{key}={value}\n" for key, value in env.items()))
+        _write_private(_hidden_path(), json.dumps(sorted(names)))

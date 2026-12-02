@@ -96,6 +96,21 @@
     ];
   }
 
+  function providerConsoles() {
+    return [
+      { run: function () { byId("tab-codex").click(); }, pause: 400 },
+      { run: function () {
+        report.codexControls = !byId("codex-actions").hidden && byId("rc-actions").hidden;
+        byId("codex-actions").querySelector('form[action="/codex/restart"] button').click();
+      } },
+      { run: function () { byId("tab-shell").click(); }, pause: 600 },
+      { run: function () {
+        report.shellControls = !byId("shell-actions").hidden && byId("codex-actions").hidden;
+        byId("shell-restart").click();
+      }, pause: 600 }
+    ];
+  }
+
   // A file dialog can't be driven, so what it would hand back is set directly.
   function pick(input, files) {
     Object.defineProperty(input, "files", { value: files, configurable: true, writable: true });
@@ -398,7 +413,7 @@
   window.addEventListener("load", function () {
     setTimeout(function () {
       var drive = document.querySelector("script[data-drive]").dataset.drive;
-      var drives = { uploads: uploadPage, "first-upload": firstUploadPage };
+      var drives = { uploads: uploadPage, "first-upload": firstUploadPage, providers: providerConsoles };
       steps(drives[drive] ? drives[drive]() : document.querySelector("#code") ? signingInPage() : signedInPage());
     }, 200);
   });

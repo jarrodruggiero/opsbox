@@ -1,0 +1,181 @@
+"""Exercise the provisioning contract over HTTP, without a browser login."""
+from __future__ import annotations
+
+import json
+import socket
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+from webtest import Browser, raw, serve_box, sign_in
+
+PREFIX = "/api/v1"
+TOKEN = "abc123" * 11
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
+
+
+@pytest.fixture
+def provisioned_box(tmp_path, monkeypatch, fake_claude):
+    token_path = tmp_path / "token"
+    token_path.write_text(TOKEN + "\n")
+    monkeypatch.setenv("OPSBOX_API_TOKEN_FILE", str(token_path))
+    for box in serve_box(tmp_path, monkeypatch, mode=None):
+        yield box, token_path
+
+
+def call(client, method, path, *, data=None, content_type=None, auth=AUTH):
+    headers = dict(auth)
+    if content_type:
+        headers["Content-Type"] = content_type
+    return client.request(method, PREFIX + path, headers=headers, body=data)
+
+
+def put_bytes(client, path, value):
+    return call(client, "PUT", "/files/" + path, data=value, content_type="application/octet-stream")
+
+
+def put_env(client, name, value, **options):
+    data = json.dumps({"value": value, **options}).encode()
+    return call(client, "PUT", "/environment/" + name, data=data, content_type="application/json")
+
+
+def test_provisioning_is_disabled_by_default_even_with_an_interactive_session(box):
+    client = Browser(box.port)
+    assert sign_in(client).status == 303
+    assert call(client, "GET", "/ssh-key").status == 404
+
+
+def test_auth_host_allowlist_and_token_rotation(provisioned_box, capsys):
+    box, token_path = provisioned_box
+    client = Browser(box.port)
+    response = call(client, "PUT", "/ssh-key", auth={})
+    assert response.status == 401 and response.headers["WWW-Authenticate"].startswith("Bearer ")
+    assert not (box.home / ".ssh").exists()
+    assert call(client, "GET", "/ssh-key", auth={"Authorization": "Bearer " + "w" * 64}).status == 401
+    assert call(Browser(box.port, host="other.example"), "GET", "/ssh-key").status == 421
+    assert client.get("/api/status", headers=AUTH).status == 401
+    assert client.post("/shell/open", {"cols": 80, "rows": 24}, headers=AUTH).status == 403
+    before = json.loads(put_env(client, "TOKEN_EXAMPLE", "only-on-the-box").body)
+    replacement = "xyz789" * 11
+    staged = token_path.with_suffix(".new")
+    staged.write_text(replacement + "\n")
+    staged.replace(token_path)
+    assert call(client, "GET", "/environment/TOKEN_EXAMPLE").status == 401
+    after = call(client, "GET", "/environment/TOKEN_EXAMPLE", auth={"Authorization": "bearer " + replacement})
+    assert json.loads(after.body) == before
+    logs = capsys.readouterr().err
+    assert TOKEN not in logs and replacement not in logs and "only-on-the-box" not in logs
+
+
+def test_file_lifecycle_and_drift_without_returning_bytes(provisioned_box):
+    box, _ = provisioned_box
+    client = Browser(box.port)
+    target = "/files/.kube/example%20config"
+    data = b"binary-secret\x00\xff\n"
+    first = put_bytes(client, ".kube/example%20config", data)
+    assert first.status == 200 and data not in first.body
+    entry = json.loads(first.body)
+    assert entry == {"path": ".kube/example config", "size": len(data), "revision": entry["revision"]}
+    file = box.home / ".kube/example config"
+    assert file.read_bytes() == data and file.stat().st_mode & 0o777 == 0o600
+    inode = file.stat().st_ino
+    assert put_bytes(client, ".kube/example%20config", data).body == first.body
+    assert file.stat().st_ino == inode
+    assert call(client, "GET", target).body == first.body
+    file.write_bytes(b"changed in a shell")
+    changed = json.loads(call(client, "GET", target).body)
+    assert changed["revision"] != entry["revision"]
+    assert put_bytes(client, ".kube/example%20config", b"").status == 200
+    assert file.read_bytes() == b""
+    assert call(client, "DELETE", target).status == 204
+    assert call(client, "DELETE", target).status == 204
+    assert call(client, "GET", target).status == 404
+    assert not file.exists()
+
+
+def test_files_preserve_protected_paths_and_only_delete_managed_uploads(provisioned_box):
+    box, _ = provisioned_box
+    client = Browser(box.port)
+    original = box.home / "unmanaged"
+    original.write_bytes(b"keep")
+    assert call(client, "GET", "/files/unmanaged").status == 404
+    assert call(client, "DELETE", "/files/unmanaged").status == 204
+    assert original.read_bytes() == b"keep"
+    (box.home / "link").symlink_to(original)
+    for path in (
+        "%2e%2e/unmanaged", "link", ".config/opsbox/manager/owner",
+        ".ssh/id_ed25519", ".ssh/id_ed25519.pub", "%ff", "%zz",
+    ):
+        assert put_bytes(client, path, b"refuse").status == 400, path
+    assert original.read_bytes() == b"keep"
+
+
+def test_environment_updates_are_shared_and_secret_values_stay_on_the_box(provisioned_box):
+    box, _ = provisioned_box
+    client = Browser(box.port)
+    name = "OPSBOX_TEST_TOKEN"
+    response = put_env(client, name, "super-secret", hidden=False)
+    assert response.status == 200
+    info = json.loads(response.body)
+    assert info["hidden"] is True and set(info) == {"name", "hidden", "revision"}
+    assert b"super-secret" not in response.body
+    assert call(client, "GET", f"/environment/{name}").body == response.body
+    env_file = box.home / ".config/opsbox/env"
+    assert f"{name}=super-secret" in env_file.read_text()
+    updated = put_env(client, name, "new-secret")
+    assert json.loads(updated.body)["revision"] != info["revision"]
+    assert put_env(client, "HOME", "/unsafe").status == 400
+    assert put_env(client, "OTHER", "multiline\nvalue").status == 400
+    assert call(client, "DELETE", f"/environment/{name}").status == 204
+    assert call(client, "DELETE", f"/environment/{name}").status == 204
+    assert call(client, "GET", f"/environment/{name}").status == 404
+
+
+def test_ssh_ensure_is_idempotent_and_returns_only_the_active_public_key(provisioned_box):
+    box, _ = provisioned_box
+    client = Browser(box.port)
+    assert call(client, "GET", "/ssh-key").status == 404
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        responses = list(executor.map(lambda _: call(Browser(box.port), "PUT", "/ssh-key"), range(3)))
+    assert all(response.status == 200 and response.body == responses[0].body for response in responses)
+    info = json.loads(responses[0].body)
+    private = box.home / ".ssh/id_ed25519"
+    public = private.with_suffix(".pub")
+    assert private.stat().st_mode & 0o777 == 0o600
+    fingerprint = subprocess.check_output(["/usr/bin/ssh-keygen", "-lf", public], text=True).split()[1]
+    assert info == {"public_key": " ".join(public.read_text().split()[:2]), "fingerprint": fingerprint}
+    # Accidentally uploading a private key as .pub must not change the response.
+    public.write_bytes(private.read_bytes())
+    assert call(client, "GET", "/ssh-key").body == responses[0].body
+    assert call(client, "DELETE", "/ssh-key").status == 204
+    assert call(client, "DELETE", "/ssh-key").status == 204
+    assert not private.exists() and not public.exists()
+    assert call(client, "GET", "/ssh-key").status == 404
+
+
+def test_api_rejects_wrong_methods_bad_framing_and_truncated_uploads(provisioned_box):
+    box, _ = provisioned_box
+    client = Browser(box.port)
+    assert call(client, "POST", "/ssh-key").status == 405
+    assert call(client, "PUT", "/files/test", data=b"test", content_type="text/plain").status == 415
+    for framing in (
+        b"Content-Length: 5\r\n",
+        b"Content-Length: 2\r\nContent-Length: 2\r\n",
+        b"Content-Length: 2\r\nTransfer-Encoding: chunked\r\n",
+    ):
+        # Send a short body followed by EOF on the client's write side.
+        request = (
+            b"PUT /api/v1/files/test HTTP/1.0\r\nHost: localhost\r\n"
+            + f"Authorization: Bearer {TOKEN}\r\n".encode()
+            + b"Content-Type: application/octet-stream\r\n" + framing + b"\r\nab"
+        )
+        with socket.create_connection(("127.0.0.1", box.port), timeout=10) as connection:
+            connection.sendall(request)
+            connection.shutdown(socket.SHUT_WR)
+            assert connection.recv(4096).startswith(b"HTTP/1.0 400 ")
+    oversized = raw(box.port, (
+        f"PUT /api/v1/files/test HTTP/1.0\r\nHost: localhost\r\nAuthorization: Bearer {TOKEN}\r\n"
+        "Content-Type: application/octet-stream\r\nContent-Length: 1048577\r\n\r\n"
+    ).encode())
+    assert oversized.startswith(b"HTTP/1.0 413 ")
+    assert not (box.home / "test").exists()

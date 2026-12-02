@@ -1,0 +1,124 @@
+"""Load the settings used by the wizard, the manager and the direct entrypoint."""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+import yaml
+
+from .keys import ENV_NAME, ENV_REFUSED, UNSAFE_IN_VALUE
+from .sessions import _write_private
+
+MODES = ("claude", "codex", "both")
+
+
+class Config:
+    def __init__(self, home: Path) -> None:
+        self.path = Path(os.environ.get("OPSBOX_CONFIG") or home / ".config/opsbox/config.yaml").expanduser()
+        self.home = home
+        self._load()
+
+    def _load(self) -> None:
+        try:
+            text = self.path.read_text()
+        except FileNotFoundError:
+            text = ""
+        try:
+            data = yaml.safe_load(text)
+        except yaml.YAMLError:
+            raise ValueError(f"Invalid YAML in {self.path}.") from None
+        data = {} if data is None else data
+        if not isinstance(data, dict) or data.keys() - {"mode", "workdir", "manager", "environment", "api"}:
+            raise ValueError("Expected only mode, workdir, manager, environment and api in the opsbox config.")
+        manager = data.get("manager", {})
+        if not isinstance(manager, dict) or manager.keys() - {"port", "hosts"}:
+            raise ValueError("Expected only port and hosts under manager in the opsbox config.")
+        self.mode = os.environ.get("OPSBOX_MODE", data.get("mode"))
+        if self.mode is not None and self.mode not in MODES:
+            raise ValueError("Opsbox mode must be claude, codex or both.")
+        workdir = os.environ.get("OPSBOX_WORKDIR", data.get("workdir", str(self.home / "workspace")))
+        if not isinstance(workdir, str) or not workdir:
+            raise ValueError("Opsbox workdir must be a path.")
+        self.workdir = str(Path(workdir).expanduser())
+        if Path(self.workdir).resolve() == self.home.resolve():
+            raise ValueError("The workspace cannot be the home directory, because Claude Code cannot save a trust answer there.")
+        port = os.environ.get("OPSBOX_MANAGER_PORT", manager.get("port", 8080))
+        if isinstance(port, str) and port.isascii() and port.isdecimal():
+            port = int(port)
+        if type(port) is not int or not 0 < port <= 65535:
+            raise ValueError("The opsbox manager port must be between 1 and 65535.")
+        self.port = port
+        hosts = os.environ.get("OPSBOX_MANAGER_HOSTS", manager.get("hosts", []))
+        hosts = hosts.split(",") if isinstance(hosts, str) else hosts
+        if not isinstance(hosts, list) or not all(isinstance(host, str) for host in hosts):
+            raise ValueError("The opsbox manager hosts must be a list of names.")
+        self.hosts = hosts
+        api = data.get("api", {})
+        if not isinstance(api, dict) or api.keys() - {"token_file"}:
+            raise ValueError("Expected only token_file under api in the opsbox config.")
+        token_file = os.environ.get("OPSBOX_API_TOKEN_FILE", api.get("token_file"))
+        self.api_token_file = None
+        if token_file is not None:
+            if not isinstance(token_file, str) or not Path(token_file).expanduser().is_absolute():
+                raise ValueError("The API token file must be an absolute path.")
+            self.api_token_file = Path(token_file).expanduser()
+        self.environment = data.get("environment", {})
+        if not isinstance(self.environment, dict):
+            raise ValueError("The opsbox environment must be a mapping of environment variables.")
+        for name, value in self.environment.items():
+            if (not isinstance(name, str) or not ENV_NAME.fullmatch(name) or name in ENV_REFUSED
+                    or not isinstance(value, str) or UNSAFE_IN_VALUE.search(value)):
+                raise ValueError("Use valid environment variable names and quote each value in the opsbox config.")
+
+    def can_set_mode(self) -> bool:
+        if "OPSBOX_MODE" in os.environ:
+            return False
+        return not self.path.exists() or os.access(self.path, os.W_OK)
+
+    def set_mode(self, mode: str) -> None:
+        if not self.can_set_mode():
+            raise ValueError("Change the provider mode in the opsbox config on the host.")
+        try:
+            try:
+                text = self.path.read_text()
+            except FileNotFoundError:
+                text = ""
+            node = yaml.compose(text, Loader=yaml.SafeLoader)
+            if isinstance(node, yaml.MappingNode) and node.flow_style:
+                config = yaml.safe_load(text)
+                text = yaml.safe_dump({**config, "mode": mode}, sort_keys=False)
+            elif isinstance(node, yaml.MappingNode):
+                for key, value in node.value:
+                    if key.value == "mode":
+                        start, end = value.start_mark.index, value.end_mark.index
+                        replacement = " " + mode if start == end else mode
+                        text = text[:start] + replacement + text[end:]
+                        break
+                else:
+                    mark = node.end_mark.index
+                    text = text[:mark] + f"\nmode: {mode}\n" + text[mark:]
+            else:
+                text = text.rstrip() + f"\nmode: {mode}\n"
+            _write_private(self.path, text.lstrip("\n"))
+        except (OSError, yaml.YAMLError):
+            raise ValueError("Couldn't save the provider mode. The opsbox config must be writable.") from None
+        self.mode = mode
+
+
+def main() -> int:
+    try:
+        config = Config(Path.home())
+    except (OSError, ValueError) as error:
+        print(f"opsbox: {error}", file=sys.stderr)
+        return 1
+    if sys.argv[1:] == ["workdir"]:
+        print(config.workdir)
+    elif sys.argv[1:] == ["environment"]:
+        for name, value in config.environment.items():
+            sys.stdout.buffer.write(f"{name}={value}\0".encode())
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

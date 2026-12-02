@@ -147,8 +147,10 @@ main {
   padding: var(--sp-4);
 }
 main.narrow { max-width: 28rem; padding-top: 12vh; }
+.narrow:has(.setup-welcome) { min-height: 62vh; justify-content: center; }
 .lockup { align-self: center; font-size: 1.375rem; }
 .lockup .mark { width: 2.5rem; height: 2.5rem; }
+.setup-welcome { text-align: center; }
 
 .twoup {
   display: grid;
@@ -255,13 +257,13 @@ button, a.button {
 }
 button:active, a.button:active { transform: translateY(1px); }
 button.secondary:hover, a.button.secondary:hover { border-color: var(--accent); color: var(--accent); }
-button.primary {
+button.primary, a.button.primary {
   background: var(--accent-grad);
   border-color: transparent;
   color: var(--on-accent);
   box-shadow: var(--shadow-sm);
 }
-button.primary:hover { filter: brightness(1.07); }
+button.primary:hover, a.button.primary:hover { filter: brightness(1.07); }
 button.danger {
   background: transparent;
   border-color: color-mix(in srgb, var(--down) 45%, transparent);
@@ -324,6 +326,30 @@ label.check input { width: 1rem; height: 1rem; min-height: 0; margin: 0; accent-
 
 .signin .sub { margin-top: var(--sp-2); }
 .signin .formactions { margin-top: var(--sp-3); }
+.providers { display: grid; gap: var(--sp-2); padding: 0; border: 0; margin: var(--sp-3) 0 0; }
+.provider {
+  display: flex;
+  gap: var(--sp-2);
+  align-items: center;
+  padding: var(--sp-2) var(--sp-3);
+  min-height: var(--control);
+  background: var(--sunken);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.provider:has(input:checked) { border-color: var(--accent); }
+.provider input {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  min-height: 0;
+  padding: 0;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.device-code { font-size: 1.125rem; font-weight: 650; }
+.signin .steps .actions { margin: var(--sp-2) 0; }
 .steps { display: grid; gap: var(--sp-3); margin-top: var(--sp-3); padding: 0; list-style: none; counter-reset: step; }
 .steps > li { display: grid; grid-template-columns: 1.75rem minmax(0, 1fr); gap: var(--sp-2); align-items: start; counter-increment: step; }
 .steps > li::before {
@@ -362,6 +388,7 @@ label.check input { width: 1rem; height: 1rem; min-height: 0; margin: 0; accent-
 
 .tabs {
   display: inline-flex;
+  flex-wrap: wrap;
   gap: 2px;
   padding: 2px;
   background: var(--sunken);

@@ -145,11 +145,15 @@ SIGNED_OUT = {"session": False, "csrf": "", "rc": {}, "ssh": {}, "files": [], "e
               "conversations": {"rows": [], "more": 0}}
 SIGNING_IN = {"active": True, "mine": True, "url": "https://claude.com/cai/oauth/authorize?code=true&client_id=" + "f" * 36 + "&state=" + "s" * 43}
 STATES = {
+    "setup-welcome": context(**SIGNED_OUT, mode=None, setup_step="welcome"),
+    "setup-providers": context(**SIGNED_OUT, mode=None, setup_step="providers"),
     "signed-out": context(**SIGNED_OUT),
     "signing-in": context(**SIGNED_OUT | {"login": SIGNING_IN}),
     "another-browser": context(**SIGNED_OUT | {"login": {"active": True, "mine": False, "url": None}}),
     "refused": context(**SIGNED_OUT, error="That's a different Claude account from the one this box uses."),
     "running": context(flash="Saved."),
+    "both-providers": context(mode="both", codex_rc={"state": "running", "detail": "Codex Remote Control connected."},
+                              codex_signed_in=True),
     "asking": context(rc=RUNNING | {"state": "asking", "question": "Trust /home/opsbox/workspace-with-a-rather-long-name/and-a-long-subdirectory-under-it? [y/N]"}),
     "stopped": context(rc=RUNNING | {"state": "stopped", "restarts": 0, "last_exit": None}),
     "nothing-set": context(ssh={"set": False}, files=[], env=[]),
@@ -255,10 +259,12 @@ def in_a_real_browser(ctx: dict, *, drive: str = "", after_upload: dict | None =
     # if typed, and replaying this after a reload must not type anything.
     greeting = base64.b64encode(b"\x1b[32mhello from the console\x1b[0m\x1b[c\x1b[6n\r\n").decode()
     reset = f"retry: 600000\nevent: reset\ndata: {greeting}\n\n".encode()
-    streams = {"/console": 0, "/shell/stream": 0}
+    streams = {"/console": 0, "/codex/console": 0, "/shell/stream": 0}
     status = {
         "box": {"loggedIn": True},
         "rc": {"state": "asking", "symbol": "?", "word": "Waiting for you", "detail": "", "question": "Enable Remote Control? (y/n)"},
+        "codex": {"state": "running", "symbol": "●", "word": "Running", "detail": "Codex Remote Control connected."},
+        "codexSignedIn": bool(ctx.get("codex_signed_in")),
         "login": {"active": False},
         "shell": {"open": True},
         # What the page was rendered with, so nothing reloads it mid-measurement.
@@ -418,6 +424,16 @@ def test_the_page_in_a_real_browser() -> None:
 def uploads(seen: list[tuple[str, str, dict[str, str]]]) -> list[dict[str, str]]:
     """What reached the server's upload route, in order."""
     return [fields for method, path, fields in seen if method == "POST" and path == "/files"]
+
+
+def test_controls_target_the_selected_provider_or_shell() -> None:
+    report, requests, _ = in_a_real_browser(STATES["both-providers"], drive="providers")
+    assert report["violations"] == []
+    assert report["codexControls"] and report["shellControls"]
+    assert ("GET", "/codex/console", {}) in requests
+    post_paths = [path for method, path, _ in requests if method == "POST"]
+    assert "/codex/restart" in post_paths and "/rc/restart" not in post_paths
+    assert "/shell/restart" in post_paths
 
 
 def upload_page() -> dict:
