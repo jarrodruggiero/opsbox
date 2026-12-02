@@ -38,6 +38,7 @@ class Conversation:
     id: str
     title: str
     cwd: str | None
+    started_in: str | None
     last_active: float
     remote: str | None
 
@@ -51,6 +52,7 @@ class _Progress:
     ai_title: str | None = None
     last_prompt: str | None = None
     first_message: str | None = None
+    first_cwd: str | None = None
     cwd: str | None = None
     newest: float | None = None
     remote: str | None = None
@@ -85,6 +87,9 @@ def _apply(progress: _Progress, entry: object) -> None:
     cwd_val = entry.get("cwd")
     if isinstance(cwd_val, str) and cwd_val:
         progress.cwd = cwd_val
+        # Where it began, which is the folder Claude Code files it under.
+        if progress.first_cwd is None:
+            progress.first_cwd = cwd_val
 
     # The largest, not the last, so a line written out of order can't make a
     # conversation look older than it is.
@@ -207,6 +212,7 @@ class Index:
             id=path.stem,
             title=_title(progress),
             cwd=progress.cwd,
+            started_in=progress.first_cwd,
             last_active=progress.newest if progress.newest is not None else info.st_mtime,
             remote=progress.remote,
         )

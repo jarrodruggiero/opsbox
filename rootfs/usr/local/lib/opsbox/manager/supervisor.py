@@ -6,6 +6,7 @@ import re
 import threading
 import time
 
+from collections.abc import Callable
 from pathlib import Path
 
 from . import claude
@@ -148,7 +149,13 @@ class Console:
 
 
 class RemoteControl:
-    """Keep `claude remote-control` running in a pseudo-terminal with backoff restart."""
+    """Keep `claude remote-control` running in a pseudo-terminal with backoff restart.
+
+    The same loop holds a conversation open for the Claude app: *command*
+    replaces what follows `claude`, *name* is what the notes call it, and with
+    *on_end* set, an exit with status 0 is the conversation ending (/exit from
+    the app), so it calls on_end instead of starting it again.
+    """
 
     def __init__(
         self,
@@ -162,8 +169,14 @@ class RemoteControl:
         backoff_start: float = 5.0,
         backoff_max: float = 60.0,
         stable_after: float = 300.0,
+        command: list[str] | None = None,
+        name: str = "Remote Control",
+        on_end: Callable[[], None] | None = None,
     ) -> None:
         self.console = console
+        self.command = command
+        self.name = name
+        self.on_end = on_end
         self.workdir = workdir
         self._problem: str | None = None
         self.args = args
@@ -319,7 +332,7 @@ class RemoteControl:
                 if not self._want:
                     break
                 self._proc = PtyProcess(
-                    [self.claude or claude.CLAUDE, "remote-control", *self.args],
+                    [self.claude or claude.CLAUDE, *(self.command or ["remote-control", *self.args])],
                     env=env,
                     cwd=self.workdir,
                     cols=self._cols,
@@ -334,7 +347,7 @@ class RemoteControl:
                     # ValueError: a NUL in the environment. Either way, say so
                     # and back off, rather than let this thread die silently.
                     self._proc = None
-                    start_problem = f"couldn't start Remote Control: {failed}"
+                    start_problem = f"couldn't start {self.name}: {failed}"
                 else:
                     start_problem = None
                     self._problem = None
@@ -353,7 +366,7 @@ class RemoteControl:
                     self._wake.clear()
                 self._wake.wait(timeout=self.backoff_max)
                 continue
-            self.console.note("starting Remote Control")
+            self.console.note(f"starting {self.name}")
 
             # c. Pump the subscription queue.
             window: str = ""
@@ -388,7 +401,7 @@ class RemoteControl:
             with self._lock:
                 self.last_exit = code
                 self.question = None
-            self.console.note(f"Remote Control exited ({code})")
+            self.console.note(f"{self.name} exited ({code})")
 
             # e. Decide whether to restart.
             with self._lock:
@@ -397,6 +410,14 @@ class RemoteControl:
                 restart_now, self._restart_now = self._restart_now, False
                 if restart_now:
                     self.restarts += 1
+                # Not after a Restart click: that exit was ours, not the person's.
+                ended = code == 0 and self.on_end is not None and not restart_now
+                if ended:
+                    self._want = False
+                    self.state = "stopped"
+            if ended:
+                self.on_end()
+                break
             if restart_now:
                 self.console.note("restarting")
                 continue
