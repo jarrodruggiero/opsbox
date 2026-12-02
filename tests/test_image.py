@@ -209,6 +209,19 @@ def test_unwritable_home_is_refused() -> None:
     assert "chown" in stderr
 
 
+def test_home_owned_by_someone_else_is_refused() -> None:
+    """A writable home the box doesn't own, as Unraid leaves a share's top folder, fails with the fix."""
+    result = docker(
+        "run", "--rm", "--tmpfs", "/home/opsbox:uid=99,gid=100,mode=0777",
+        IMAGE, "remote-control",
+        check=False,
+    )
+    assert result.returncode == 1
+    stderr = result.stderr
+    assert "owned by uid 99, not uid 1000" in stderr
+    assert "inside the share" in stderr
+
+
 def test_workdir_cannot_be_home() -> None:
     """Setting OPSBOX_WORKDIR to /home/opsbox/ fails with a trust warning."""
     result = run(

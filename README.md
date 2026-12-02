@@ -81,10 +81,12 @@ fork, outside it, in `~/untrusted` say, where Claude Code asks first.
 
 ### On Unraid
 
-The template is `unraid/opsbox.xml`. Its home is a share of its own with SMB
-and NFS export off, owned by 1000:1000 rather than Unraid's usual 99:100,
-because NFS squash makes every client own 99:100 files and SMB shares often
-force root, exposing keys to the LAN. Give it its own address on br0 so
+The template is `unraid/opsbox.xml`. Its home is a folder inside a share of
+its own with SMB and NFS export off, owned by 1000:1000 rather than Unraid's
+usual 99:100, because NFS squash makes every client own 99:100 files and SMB
+shares often force root, exposing keys to the LAN. It's a folder in the share,
+not the share itself, because Unraid gives every share's top folder to 99:100
+with mode 0777 each time the array starts. Give it its own address on br0 so
 firewall rules can name it. Never map the Docker socket.
 
 ### Your keys

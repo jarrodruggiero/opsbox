@@ -6,8 +6,12 @@
      to 99:100, so files owned by 99:100 belong to every NFS client. SMB
      shares often force root, so files on an exported share are open to the
      LAN whatever their owner. opsbox's home goes on a share of its own,
-     with SMB and NFS export both off, owned by 1000:1000 with mode 0700.
-     Not appdata.
+     with SMB and NFS export both off. Not appdata.
+
+     Home is a folder INSIDE that share, owned by 1000:1000 with mode 0700,
+     never the share itself: each time the array starts, Unraid gives every
+     share's top folder to 99:100 with mode 0777. The box then can't make
+     its home private, and refuses to start.
 
   2. ExtraParams: the user flag 1000:1000 (opsbox, not root), the
      read-only flag, tmpfs /tmp and tmpfs /var/tmp (transient files),
@@ -37,9 +41,10 @@
   <Overview>
     Claude Code Remote Control with a homelab toolchain: kubectl, talosctl,
     Terraform, Helm, gh and more. The keys live only in the Home path.
-    SETUP: create a share of its own with SMB and NFS export off, owned by
-    1000:1000 with mode 0700; set an address for br0; start it; then open the
-    WebUI to sign in to Claude. Unofficial; not affiliated with Anthropic.
+    SETUP: create a share of its own with SMB and NFS export off, and a
+    folder in it named home, owned by 1000:1000 with mode 0700; set an
+    address for br0; start it; then open the WebUI to sign in to Claude.
+    Unofficial; not affiliated with Anthropic.
   </Overview>
   <Category>Tools: Productivity:</Category>
   <WebUI>http://[IP]:[PORT:8080]/</WebUI>
@@ -50,9 +55,9 @@
   <DonateText/>
   <DonateLink/>
 
-  <Config Name="Home" Target="/home/opsbox" Default="/mnt/user/opsbox"
-          Description="Everything personal: keys, sign-ins and cloned repositories. Use a share of its own with SMB and NFS export off, owned by 1000:1000 with mode 0700, and back it up."
-          Mode="rw" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/opsbox</Config>
+  <Config Name="Home" Target="/home/opsbox" Default="/mnt/user/opsbox/home"
+          Description="Everything personal: keys, sign-ins and cloned repositories. A folder inside a share of its own (SMB and NFS export off), owned by 1000:1000 with mode 0700, never the share itself: Unraid resets a share's top folder at every array start. Back it up."
+          Mode="rw" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/opsbox/home</Config>
 
   <Config Name="Session name prefix" Target="CLAUDE_REMOTE_CONTROL_SESSION_NAME_PREFIX"
           Default="opsbox"
