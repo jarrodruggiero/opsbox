@@ -98,10 +98,32 @@
     });
   }
 
+  function deviceSignIn(found) {
+    var deviceCode = document.querySelector("code.device-code");
+    if (!deviceCode) { return; }
+    var step = deviceCode.closest("li");
+    var opener = step.querySelector("a.button").getBoundingClientRect();
+    var code = deviceCode.getBoundingClientRect();
+    var copy = step.querySelector("[data-copy]").getBoundingClientRect();
+    if (opener.bottom > code.top || code.right > copy.left || code.top >= copy.bottom || code.bottom <= copy.top) {
+      found.push("the OpenAI link must sit above the code and Copy to its right");
+    }
+    var cancelButton = document.querySelector('form[action="/signin/codex/cancel"] button');
+    var cancel = cancelButton.getBoundingClientRect();
+    var submit = document.querySelector('form[action="/signin/codex/finish"] button');
+    var finish = submit.getBoundingClientRect();
+    var footer = submit.closest(".formactions").getBoundingClientRect();
+    if (!cancelButton.classList.contains("secondary") || Math.abs(cancel.top - finish.top) > 1 ||
+        cancel.right > finish.left || Math.abs(finish.right - footer.right) > 1) {
+      found.push("Cancel and Finish signing in must share the right edge");
+    }
+  }
+
   window.addEventListener("load", function () {
     var found = [];
     fits(found);
     linesUp(found);
+    deviceSignIn(found);
     /* The popup has no geometry until it opens: fill it with the longest words
        on the page, and measure that too. */
     var dialog = document.getElementById("confirm");

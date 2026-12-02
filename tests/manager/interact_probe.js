@@ -410,10 +410,37 @@
     ];
   }
 
+  function finishingCodex() {
+    if (sessionStorage.getItem("codex-finish-probe-submitted")) {
+      report.stayedOnPage = false;
+      return [];
+    }
+    var finish = document.querySelector('form[action="/signin/codex/finish"]');
+    var fetch = window.fetch;
+    var replyToPoll;
+    window.fetch = function (url, options) {
+      if (url !== "/api/status") { return fetch(url, options); }
+      return new Promise(function (resolve) { replyToPoll = resolve; });
+    };
+    finish.addEventListener("submit", function (event) {
+      // Hold navigation open while the old status request is answered.
+      event.preventDefault();
+      report.finishSubmitted = true;
+    }, { once: true });
+    return [
+      { when: function () { return replyToPoll; }, run: function () {
+        finish.requestSubmit();
+        sessionStorage.setItem("codex-finish-probe-submitted", "1");
+        replyToPoll(new Response(null, { status: 401 }));
+      } },
+      { run: function () { report.stayedOnPage = document.body.contains(finish); } }
+    ];
+  }
+
   window.addEventListener("load", function () {
     setTimeout(function () {
       var drive = document.querySelector("script[data-drive]").dataset.drive;
-      var drives = { uploads: uploadPage, "first-upload": firstUploadPage, providers: providerConsoles };
+      var drives = { uploads: uploadPage, "first-upload": firstUploadPage, providers: providerConsoles, "codex-finish": finishingCodex };
       steps(drives[drive] ? drives[drive]() : document.querySelector("#code") ? signingInPage() : signedInPage());
     }, 200);
   });

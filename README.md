@@ -37,10 +37,12 @@ open the manager page at `http://<the box's address>:8080/`:
    the choice in `~/.config/opsbox/config.yaml`.
 2. **Sign in to the selected services.** For Claude Code, open the Claude link
    and paste the code Claude shows back into opsbox. Remote Control requires
-   a Claude account and an eligible plan. For Codex, enable device-code sign-in
-   in your ChatGPT account or workspace, open the OpenAI link, and enter the code
-   from opsbox there. Return to opsbox and finish sign-in. With both providers,
-   complete both sign-ins to open the manager.
+   a Claude account and an eligible plan. Before your first Codex sign-in, go to
+   **Settings → Security** in ChatGPT and enable device code sign-in. The setting
+   may list Codex, Excel, PowerPoint, and Word together. A managed workspace may
+   require its admin to enable device-code sign-in. In opsbox, open the OpenAI
+   link, enter the device code there, then return and choose **Finish signing
+   in**. With both providers, complete both sign-ins to open the manager.
 3. **Connect your clients.** Claude Code asks you to trust `~/workspace` and
    enable Remote Control. Answer in the **Claude Code Remote Control** console.
    The box then appears in the Claude app and at claude.ai/code. For Codex,

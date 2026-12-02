@@ -88,6 +88,16 @@
     });
   }
 
+  var finishingCodexSignIn = false;
+  var codexFinish = document.querySelector('form[action="/signin/codex/finish"]');
+  if (codexFinish) {
+    codexFinish.addEventListener("submit", function (event) {
+      if (finishingCodexSignIn) { event.preventDefault(); }
+      finishingCodexSignIn = true;
+    });
+    window.addEventListener("pageshow", function () { finishingCodexSignIn = false; });
+  }
+
   /* ── small things ──────────────────────────────────────────────────────── */
 
   var faded = document.querySelector("[data-fades]");
@@ -802,13 +812,16 @@
   var polling = false;
 
   function refresh() {
-    if (!document.body.dataset.state || document.hidden || polling) { return; }
+    // Adding Codex invalidates the old Claude-only cookie before the finish
+    // response sets the new cookie. A status response must not cancel that navigation.
+    if (!document.body.dataset.state || document.hidden || polling || finishingCodexSignIn) { return; }
     polling = true;
     fetch("/api/status").then(function (response) {
+      if (finishingCodexSignIn) { return null; }
       if (response.status === 401) { location.reload(); return null; }
       return response.ok ? response.json() : null;
     }).then(function (status) {
-      if (status) { apply(status); }
+      if (status && !finishingCodexSignIn) { apply(status); }
     }).catch(function () {}).then(function () { polling = false; });
   }
 

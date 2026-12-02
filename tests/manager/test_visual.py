@@ -145,11 +145,14 @@ def context(**overrides: object) -> dict:
 SIGNED_OUT = {"session": False, "csrf": "", "rc": {}, "ssh": {}, "files": [], "env": [], "browsers": [], "box": {"loggedIn": True, "owned": True},
               "conversations": {"rows": [], "more": 0}}
 SIGNING_IN = {"active": True, "mine": True, "url": "https://claude.com/cai/oauth/authorize?code=true&client_id=" + "f" * 36 + "&state=" + "s" * 43}
+CODEX_PROMPT = {"active": True, "mine": True, "proved": False, "prompt": ("https://auth.openai.com/codex/device", "A1B2C-D3E4F")}
 STATES = {
     "setup-welcome": context(**SIGNED_OUT, mode=None, setup_step="welcome"),
     "setup-providers": context(**SIGNED_OUT, mode=None, setup_step="providers"),
     "signed-out": context(**SIGNED_OUT),
     "signing-in": context(**SIGNED_OUT | {"login": SIGNING_IN}),
+    "codex-signing-in": context(**SIGNED_OUT, mode="both", codex_login=CODEX_PROMPT),
+    "adding-codex": context(mode="claude", codex_login=CODEX_PROMPT),
     "another-browser": context(**SIGNED_OUT | {"login": {"active": True, "mine": False, "url": None}}),
     "refused": context(**SIGNED_OUT, error="That's a different Claude account from the one this box uses."),
     "running": context(flash="Saved."),
@@ -595,3 +598,10 @@ def test_pasting_the_code_finishes_signing_in() -> None:
     assert ("POST", "/signin/code", {"csrf": "p" * 43, "code": "pasted-code-123"}) in seen
     # It says it's working: with no button pressed, nothing else would.
     assert report["finishText"] == "Signing in\u2026" and report["finishDisabled"] is True
+
+
+def test_codex_finish_survives_an_in_flight_status_401() -> None:
+    """The old session becomes invalid while the upgrade's response is in flight."""
+    report, seen, _fetched = in_a_real_browser(STATES["adding-codex"], drive="codex-finish")
+    assert report == {"violations": [], "finishSubmitted": True, "stayedOnPage": True}
+    assert [entry[:2] for entry in seen].count(("GET", "/")) == 1

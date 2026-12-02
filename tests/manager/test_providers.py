@@ -12,6 +12,7 @@ import pytest
 from webtest import Browser, StubRC, context_of, serve_box, sign_in
 
 from opsbox.manager import codex, render, web
+from opsbox.manager.config import Config
 from opsbox.manager.sessions import session_id
 from opsbox.manager.supervisor import Console
 
@@ -119,6 +120,34 @@ def test_both_proofs_are_required_in_the_same_browser(provider_box):
     assert browser.post("/box/signout", {"csrf": browser.csrf()}).status == 303
     assert stranger.get("/api/status").status == 401
     assert codex.identity(live) == ("user-1", "workspace-1")
+
+
+def test_dual_mode_keeps_the_device_challenge_until_the_cache_arrives(provider_box, monkeypatch):
+    box = provider_box
+    monkeypatch.setenv("OPSBOX_MODE", "both")
+    monkeypatch.setenv("FAKE_CODEX_DEFER_CACHE", "1")
+    box.manager.config = Config(box.home)
+    browser = Browser(box.port)
+    token = pre(browser)
+    assert browser.post("/signin/codex/start", {"csrf": token}).status == 303
+    flow = box.manager.codex_flow
+    until(lambda: not flow.messages.empty())
+
+    pending = browser.post("/signin/codex/finish", {"csrf": token})
+    assert pending.status == 400
+    assert "Waiting for OpenAI" in context_of(pending)["error"]
+    assert browser.ctx()["codex_login"]["prompt"] == [codex.DEVICE_URL, "TEST-CODE"]
+    assert box.manager.codex_flow is flow and flow.completed
+    assert browser.get("/api/status").status == 401
+
+    (flow.home / "pending-auth.json").replace(flow.auth_path)
+    assert browser.post("/signin/codex/finish", {"csrf": token}).status == 303
+    page = render.page(browser.ctx())
+    assert "Sign in to Claude" in page and "Sign in with ChatGPT" not in page
+    assert browser.get("/api/status").status == 401
+    assert sign_in(browser).status == 303
+    assert browser.get("/api/status").status == 200
+    assert box.manager.codex_signed_in()
 
 
 def test_losing_mode_keeps_the_codex_owner_and_refuses_setup(provider_box):

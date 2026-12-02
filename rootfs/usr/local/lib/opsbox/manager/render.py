@@ -192,21 +192,26 @@ def _setup(ctx: dict) -> str:
 
 
 def _codex_signin(ctx: dict) -> str:
+    """Show device-code setup and the current browser's challenge."""
     login = ctx.get("codex_login", {})
     form_ctx = {"csrf": ctx["presession"]}
     heading = "h2" if ctx["session"] else "h1"
-    parts = [f'<section class="panel signin"><{heading}>Sign in to Codex</{heading}>']
+    parts = [
+        f'<section class="panel signin"><{heading}>Sign in to Codex</{heading}>',
+        '<p class="sub">Before your first sign-in, open Settings → Security in ChatGPT and enable device code sign-in. '
+        'The setting may list Codex, Excel, PowerPoint, and Word together.</p>',
+    ]
     if prompt := login.get("prompt"):
         url, code = prompt
         # The server validates the destination before creating the prompt.
         parts.append(
-            '<ol class="steps"><li>Open OpenAI and enter this code when asked.'
-            f'<div class="actions"><code class="device-code">{e(code)}</code>'
-            f'<button class="secondary small" type="button" data-copy="{e(code)}">Copy</button></div>'
-            f'<a class="button secondary" href="{e(url)}" target="_blank" rel="noopener noreferrer">Open OpenAI</a></li>'
+            '<ol class="steps"><li><div class="device-step"><p>Open OpenAI and enter this code when asked.</p>'
+            f'<a class="button secondary" href="{e(url)}" target="_blank" rel="noopener noreferrer">Open OpenAI</a>'
+            f'<div class="device-code-row"><code class="device-code">{e(code)}</code>'
+            f'<button class="secondary small" type="button" data-copy="{e(code)}">Copy</button></div></div></li>'
             '<li>Return here after you’ve signed in.</li></ol>'
-            '<div class="formactions spread">'
-            f'{_form(form_ctx, "/signin/codex/cancel", "Cancel", css="text")}'
+            '<div class="formactions">'
+            f'{_form(form_ctx, "/signin/codex/cancel", "Cancel", css="secondary")}'
             f'{_form(form_ctx, "/signin/codex/finish", "Finish signing in", css="primary")}</div>'
         )
     else:

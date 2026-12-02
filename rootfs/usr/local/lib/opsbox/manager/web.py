@@ -386,7 +386,7 @@ class Manager:
                 self._clear_codex()
                 raise
             if proof is None:
-                raise ValueError("Finish signing in on the OpenAI page, then try again.")
+                raise ValueError("Waiting for OpenAI to confirm your sign-in. Once it’s approved, try Finish signing in again.")
             try:
                 if self.codex_owner() not in (None, proof):
                     raise WrongAccount("That's a different ChatGPT account or workspace from the one this box uses.")
