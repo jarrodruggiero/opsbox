@@ -255,7 +255,9 @@ def waits_with(message: str, *options: str, command: tuple[str, ...] = (), page:
         assert state.stdout.strip() == "true"
         if page:
             fetched = docker("exec", container_id, "curl", "-fsS", "http://127.0.0.1:8080/")
-            assert "Sign in to Claude" in fetched.stdout
+            assert "Get Started" in fetched.stdout
+            setup = docker("exec", container_id, "curl", "-fsS", "http://127.0.0.1:8080/setup")
+            assert all(f'value="{mode}"' in setup.stdout for mode in ("claude", "codex", "both"))
             # The vendored terminal made it into the image, under the names
             # the page asks for.
             for name in ("manager.css", "manager.js", "xterm.js", "xterm.css", "xterm-addon-fit.js", "icon.svg"):
@@ -264,9 +266,9 @@ def waits_with(message: str, *options: str, command: tuple[str, ...] = (), page:
         docker("rm", "-f", container_id, check=False)
 
 
-def test_manager_waits_for_sign_in_and_serves_the_page() -> None:
-    """The default command serves the page and waits for a sign-in; it does not exit."""
-    waits_with("not signed in to Claude yet", page=True)
+def test_manager_serves_the_setup_wizard() -> None:
+    """A fresh box serves the wizard before starting a remote provider."""
+    waits_with("serving on port", page=True)
 
 
 def test_remote_control_still_waits_for_sign_in() -> None:
@@ -281,7 +283,8 @@ def test_api_key_waits_instead_of_crash_looping(command: tuple[str, ...]) -> Non
     `claude remote-control` would exit at once, and a restart (by Docker, or
     by the manager) would loop without ever saying why.
     """
-    waits_with("can't start Remote Control", "-e", "ANTHROPIC_API_KEY=sk-ant-api03-not-a-real-key", command=command)
+    waits_with("can't start Remote Control", "-e", "OPSBOX_MODE=claude",
+               "-e", "ANTHROPIC_API_KEY=sk-ant-api03-not-a-real-key", command=command)
 
 
 def test_manager_refuses_workdir_home() -> None:
@@ -376,7 +379,7 @@ def test_shell_and_upload_work_locked_down() -> None:
     home = "/home/opsbox:uid=1000,gid=1000,mode=0700"
     result = docker(
         "run", "-d", "--read-only", "--tmpfs", "/tmp", "--tmpfs", "/var/tmp", "--tmpfs", home,
-        "--cap-drop", "ALL", "--security-opt", "no-new-privileges", IMAGE,
+        "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "-e", "OPSBOX_MODE=claude", IMAGE,
     )
     container_id = result.stdout.strip()
     try:
@@ -399,5 +402,61 @@ def test_shell_and_upload_work_locked_down() -> None:
         # What a shell prints stays out of the container's log.
         logs = docker("logs", container_id)
         assert "shell-42" not in logs.stdout + logs.stderr
+    finally:
+        docker("rm", "-f", container_id, check=False)
+
+
+def test_provisioning_works_before_sign_in_on_a_locked_down_container() -> None:
+    """The final image loads the API token and can provision a fresh private home."""
+    home = "/home/opsbox:uid=1000,gid=1000,mode=0700"
+    result = docker(
+        "run", "-d", "--network", "none", "--read-only", "--tmpfs", "/tmp", "--tmpfs", "/var/tmp", "--tmpfs", home,
+        "--cap-drop", "ALL", "--security-opt", "no-new-privileges", IMAGE,
+        "sh", "-ec", """
+umask 077
+mkdir -p "$HOME/.config/opsbox"
+printf '%s\n' 'fixture-token-for-opsbox-image-tests' > "$HOME/.config/opsbox/api-token"
+printf 'api:\n  token_file: /home/opsbox/.config/opsbox/api-token\n' > "$HOME/.config/opsbox/config.yaml"
+exec /usr/local/bin/opsbox-entrypoint manager
+""",
+    )
+    container_id = result.stdout.strip()
+    try:
+        for _ in range(20):
+            if "serving on port" in docker("logs", container_id).stderr:
+                break
+            time.sleep(1)
+        else:
+            pytest.fail("the manager never said it was serving")
+        result = docker("exec", container_id, "/usr/bin/python3", "-c", """
+import http.client
+import json
+from pathlib import Path
+
+def request(method, path, body=None, content_type=None):
+    headers = {"Authorization": "Bearer fixture-token-for-opsbox-image-tests"}
+    if content_type:
+        headers["Content-Type"] = content_type
+    client = http.client.HTTPConnection("127.0.0.1", 8080, timeout=10)
+    try:
+        client.request(method, "/api/v1/" + path, body, headers)
+        response = client.getresponse()
+        assert response.status == 200, (response.status, response.read())
+        return json.load(response)
+    finally:
+        client.close()
+
+file_info = request("PUT", "files/.kube/config", b"fixture", "application/octet-stream")
+assert file_info == request("GET", "files/.kube/config")
+assert (Path.home() / ".kube/config").read_bytes() == b"fixture"
+env = request("PUT", "environment/TEST_TOKEN", b'{"value":"fixture-value"}', "application/json")
+assert env["hidden"] and "fixture-value" not in repr(env)
+ssh = request("PUT", "ssh-key")
+assert ssh["public_key"].startswith("ssh-ed25519 ") and ssh["fingerprint"].startswith("SHA256:")
+assert request("PUT", "ssh-key") == ssh
+print("provisioned")
+""", check=False)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == "provisioned"
     finally:
         docker("rm", "-f", container_id, check=False)

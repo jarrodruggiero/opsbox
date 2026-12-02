@@ -3,10 +3,9 @@
 #   mkdir -m 0700 home && sudo chown 1000:1000 home
 #   docker compose up -d
 #
-# Then open http://<this machine>:8080/ to sign in to Claude and answer its
-# first-start questions; see the README.
+# Then open http://<this machine>:8080/ and choose Claude Code, Codex, or both.
 #
-# Everything personal lives in ./home: Claude Code's sign-in and settings, SSH
+# Everything personal lives in ./home: both providers' sign-ins and settings, SSH
 # keys, kubeconfig, talosconfig, gh's token, and the repositories you clone
 # into ~/workspace. Back it up, and keep it as private as the keys in it.
 #
@@ -22,7 +21,7 @@ services:
     # without it the hostname is the container's ID, which changes on every
     # `up` after a pull.
     hostname: opsbox
-    # The manager restarts Remote Control itself; this restarts the manager.
+    # The manager supervises the configured remote services.
     restart: unless-stopped
     # The manager page, plain HTTP. This publishes it on every interface, and
     # Docker's published ports go around ufw and firewalld: on anything but a

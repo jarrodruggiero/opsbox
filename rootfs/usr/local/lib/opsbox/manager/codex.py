@@ -1,0 +1,283 @@
+"""Sign in through Codex's stdio app server and manage its Remote Control daemon."""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import queue
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+from .keys import Refused, read_env_file
+from .sessions import _write_private
+
+CODEX = "/opt/codex/bin/codex"
+DEVICE_URL = "https://auth.openai.com/codex/device"
+AUTH_CLAIMS = "https://api.openai.com/auth"
+
+
+def env(home: Path, extra: dict | None = None) -> dict:
+    """Use the specified Codex home and its ChatGPT credentials."""
+    inherited = {**os.environ, **(extra or {})}
+    protected = ("CODEX_", "OPENAI_", "CHATGPT_")
+    return {**{k: v for k, v in inherited.items() if not k.startswith(protected)}, "CODEX_HOME": str(home)}
+
+
+def identity(path: Path) -> tuple[str, str] | None:
+    """Read the user and workspace IDs from a cache written by native Codex login."""
+    try:
+        auth = json.loads(path.read_text())
+        if auth["auth_mode"] != "chatgpt":
+            return None
+        tokens = auth["tokens"]
+        _, payload, _ = tokens["id_token"].split(".")
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))[AUTH_CLAIMS]
+        user = claims.get("chatgpt_user_id") or claims.get("user_id")
+        workspace = claims.get("chatgpt_account_id")
+        if tokens.get("account_id") != workspace:
+            return None
+        if all(isinstance(value, str) and value and value == value.strip() for value in (user, workspace)):
+            return user, workspace
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return None
+
+
+class LoginFlow:
+    """One device authorization using an isolated, private CODEX_HOME."""
+
+    def __init__(self, home: Path, binary: str = CODEX) -> None:
+        self.home = home
+        self.auth_path = home / "auth.json"
+        self.binary = binary
+        self.process = None
+        self.messages: queue.Queue[dict | None] = queue.Queue()
+        self.login_id = None
+        self.expires = time.monotonic() + 900
+
+    def _read(self, stdout) -> None:
+        try:
+            for line in stdout:
+                message = json.loads(line)
+                if isinstance(message, dict):
+                    self.messages.put(message)
+        except (OSError, ValueError):
+            pass
+        finally:
+            self.messages.put(None)
+
+    def _send(self, method: str, params: dict | None = None, request_id: int | None = None) -> None:
+        message = {"method": method}
+        if params is not None:
+            message["params"] = params
+        if request_id is not None:
+            message["id"] = request_id
+        self.process.stdin.write(json.dumps(message) + "\n")
+        self.process.stdin.flush()
+
+    def _reply(self, request_id: int) -> dict:
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            message = self.messages.get(timeout=max(0, deadline - time.monotonic()))
+            if message is None:
+                break
+            if message.get("id") == request_id:
+                if isinstance(result := message.get("result"), dict):
+                    return result
+                break
+        raise ValueError("Codex couldn't start device sign-in. Check that device code login is enabled in ChatGPT.")
+
+    def start(self) -> tuple[str, str]:
+        try:
+            # A fresh home and cwd prevent browser verification from touching the
+            # box's project config, tokens, daemon or MCP servers.
+            self.process = subprocess.Popen(
+                [self.binary, "app-server", "--listen", "stdio://",
+                 "-c", 'cli_auth_credentials_store="file"', "-c", 'forced_login_method="chatgpt"'],
+                env=env(self.home), cwd=self.home, text=True,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            )
+            threading.Thread(target=self._read, args=(self.process.stdout,), daemon=True).start()
+            self._send("initialize", {"clientInfo": {"name": "opsbox", "version": "1"}}, 1)
+            self._reply(1)
+            self._send("initialized")
+            self._send("account/login/start", {"type": "chatgptDeviceCode"}, 2)
+            reply = self._reply(2)
+        except (OSError, queue.Empty):
+            raise ValueError("Codex couldn't start device sign-in. Check that device code login is enabled in ChatGPT.") from None
+        url, code, login_id = (reply.get(key) for key in ("verificationUrl", "userCode", "loginId"))
+        if url != DEVICE_URL or not all(isinstance(value, str) and 0 < len(value) <= 128 for value in (code, login_id)):
+            raise ValueError("Codex gave an unexpected device sign-in response. Start again.")
+        self.login_id = login_id
+        return url, code
+
+    def account(self) -> tuple[str, str] | None:
+        """Return a verified identity, or None while OpenAI is still waiting."""
+        while not self.messages.empty():
+            message = self.messages.get_nowait()
+            if message is None:
+                break
+            params = message.get("params")
+            if (message.get("method") == "account/login/completed" and isinstance(params, dict)
+                    and params.get("loginId") == self.login_id):
+                if params.get("success") is True and (account := identity(self.auth_path)):
+                    return account
+                break
+        else:
+            if time.monotonic() < self.expires and self.process.poll() is None:
+                return None
+        raise ValueError("Codex device sign-in expired or failed. Start again.")
+
+    def close(self) -> None:
+        if self.process is not None:
+            if self.process.poll() is None:
+                self.process.terminate()
+                try:
+                    self.process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+                    self.process.wait()
+            self.process.stdin.close()
+            self.process.stdout.close()
+            self.process = None
+
+
+class RemoteControl:
+    """Keep the Codex daemon connected and report its lifecycle in its console."""
+
+    def __init__(self, console, *, home: Path, workdir: str, env_file: Path, owner, binary: str = CODEX,
+                 base_env: dict[str, str] | None = None) -> None:
+        self.console = console
+        self.home = home
+        self.workdir = workdir
+        self.env_file = env_file
+        self.owner = owner
+        self.binary = binary
+        self.base_env = base_env or {}
+        self._lock = threading.Lock()
+        self._command_lock = threading.Lock()
+        self._wake = threading.Event()
+        self._thread = None
+        self._wanted = False
+        self._reset = False
+        self._daemon_started = False
+        self._state = "stopped"
+        self._detail = ""
+
+    def _note(self, state: str, detail: str = "") -> None:
+        with self._lock:
+            if (state, detail) != (self._state, self._detail):
+                self._state, self._detail = state, detail
+                if detail:
+                    self.console.note(detail)
+
+    def status(self) -> dict:
+        with self._lock:
+            return {"state": self._state, "detail": self._detail}
+
+    def _package(self) -> None:
+        """Use the image's pinned package for the daemon as well as the CLI."""
+        if self.binary != CODEX:
+            return
+        current = self.home / "packages/app-server-daemon/current"
+        current.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not current.exists() and not current.is_symlink():
+            current.symlink_to(Path(CODEX).parents[1], target_is_directory=True)
+
+    def start(self) -> None:
+        with self._lock:
+            self._wanted = True
+            if self._thread is None:
+                self._thread = threading.Thread(target=self._loop, daemon=True)
+                self._thread.start()
+            self._wake.set()
+
+    def stop(self) -> None:
+        with self._lock:
+            self._wanted = False
+            self._wake.set()
+
+    def restart(self) -> bool:
+        with self._lock:
+            if not self._wanted or self._state == "signed-out":
+                return False
+            self._reset = True
+            self._wake.set()
+            return True
+
+    def sign_out(self) -> None:
+        """Stop the daemon before removing its credentials, including any refresh in flight."""
+        self.stop()
+        try:
+            with self._command_lock:
+                if self._daemon_started:
+                    self._stop_daemon()
+                    self._daemon_started = False
+                (self.home / "auth.json").unlink(missing_ok=True)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            raise Refused("Couldn't stop Codex and clear its sign-in. Try again.") from None
+
+    def _run(self, *args: str, timeout: int = 65) -> dict:
+        settings = {**self.base_env, **os.environ, **read_env_file(self.env_file)}
+        result = subprocess.run(
+            [self.binary, *args], cwd=self.workdir, env=env(self.home, settings),
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout, check=True,
+        )
+        return json.loads(result.stdout)
+
+    def _stop_daemon(self) -> None:
+        # Persist the disabled setting so a later interactive Codex invocation
+        # cannot re-enable the relay just by auto-starting the daemon.
+        self._run("app-server", "daemon", "disable-remote-control")
+        self._run("remote-control", "stop", "--json")
+
+    def _loop(self) -> None:
+        while True:
+            try:
+                with self._command_lock:
+                    with self._lock:
+                        wanted, reset = self._wanted, self._reset
+                        self._reset = False
+                        self._wake.clear()
+                    owner = self.owner()
+                    authorized = wanted and owner is not None and identity(self.home / "auth.json") == owner
+                    if self._daemon_started and (reset or not authorized):
+                        self._stop_daemon()
+                        self._daemon_started = False
+                    if authorized:
+                        self._package()
+                        self._daemon_started = True
+                        if self._state == "stopped" or self._state == "signed-out":
+                            self._note("backing-off", "Connecting Codex Remote Control…")
+                        result = self._run("remote-control", "start", "--json")
+                        if result.get("status") == "connected":
+                            self._note("running", "Codex Remote Control connected.")
+                        else:
+                            self._note("backing-off", "Waiting for Codex Remote Control to connect…")
+                    elif wanted:
+                        self._note("signed-out", "Sign in to ChatGPT to start Codex Remote Control.")
+                    else:
+                        self._note("stopped", "Codex Remote Control stopped.")
+            except (OSError, ValueError, subprocess.SubprocessError):
+                self._note("backing-off", "Couldn't reach the Codex Remote Control daemon. Retrying…")
+            self._wake.wait(timeout=15)
+
+    def pair(self) -> str:
+        """Return a short-lived code only to the authenticated requesting browser."""
+        if self.status()["state"] != "running":
+            raise Refused("Start Codex Remote Control before pairing a device.")
+        try:
+            with self._command_lock:
+                result = self._run("remote-control", "pair", "--json", timeout=42)
+            if isinstance(code := result.get("manualPairingCode"), str) and 0 < len(code) <= 128:
+                return code
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        raise Refused("Codex couldn't create a pairing code. Try again.")
+
+
+def install_login(source: Path, home: Path) -> None:
+    """Promote the verified cache to the box's Codex home."""
+    _write_private(home / "auth.json", source.read_bytes())

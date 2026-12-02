@@ -121,7 +121,23 @@ def _make_parents(path: Path) -> None:
         directory.mkdir(mode=0o700)
 
 
-def save(raw_path: str, data: bytes, *, from_folder: bool = False) -> str:
+def _content(path: Path) -> bytes | None:
+    if not path.is_file():
+        return None
+    with path.open("rb") as file:
+        return file.read(MAX_FILE + 1)
+
+
+def content(raw_path: str) -> bytes | None:
+    """Read a managed file for its revision. Callers never send these bytes to a client."""
+    with _LOCK:
+        relative = relative_path(raw_path)
+        if relative not in _read_manifest():
+            return None
+        return _content(home() / relative)
+
+
+def save(raw_path: str, data: bytes, *, from_folder: bool = False, provisioning: bool = False) -> str:
     """Save an uploaded file at a checked path, and return that path as the page shows it.
 
     An empty file is refused: it's more likely a mistake that would replace a good
@@ -130,28 +146,32 @@ def save(raw_path: str, data: bytes, *, from_folder: bool = False) -> str:
     """
     if len(data) > MAX_FILE:
         raise Refused(f"That file is over the {MAX_FILE // 1048576} MiB limit.")
-    relative = relative_path(raw_path)
-    path = home() / relative
-    if not data and (not from_folder or (path.is_file() and path.stat().st_size)):
-        raise Refused("That file is empty.")
-    try:
-        _make_parents(path)
-        _write_private(path, data)
-    except OSError as failed:
-        raise Refused(f"The box couldn't save that file: {failed.strerror}.") from None
     with _LOCK:
+        relative = relative_path(raw_path)
+        path = home() / relative
+        if not data and not provisioning and (not from_folder or (path.is_file() and path.stat().st_size)):
+            raise Refused("That file is empty.")
         manifest = _read_manifest()
+        try:
+            if provisioning and relative in manifest and _content(path) == data and path.stat().st_mode & 0o777 == 0o600:
+                return f"~/{relative}"
+            _make_parents(path)
+            _write_private(path, data)
+        except OSError as failed:
+            raise Refused(f"The box couldn't save that file: {failed.strerror}.") from None
         manifest[relative] = {"size": len(data), "uploaded": int(time.time())}
         _write_private(_manifest_path(), json.dumps(manifest))
     return f"~/{relative}"
 
 
-def remove(raw_path: str) -> None:
+def remove(raw_path: str, *, missing_ok: bool = False) -> None:
     """Delete a file the page saved; anything else is refused."""
-    relative = relative_path(raw_path)
     with _LOCK:
+        relative = relative_path(raw_path)
         manifest = _read_manifest()
         if relative not in manifest:
+            if missing_ok:
+                return
             raise Refused("The page only removes files it saved.")
         (home() / relative).unlink(missing_ok=True)
         del manifest[relative]
@@ -162,17 +182,16 @@ def listing() -> list[dict]:
     """The saved files that still exist, sorted by path: never their contents."""
     with _LOCK:
         manifest = _read_manifest()
-    rows = []
-    for relative in sorted(manifest):
-        # The list is a file in the volume: what's on it gets the same checks as
-        # anything typed, or it could name a file outside home.
-        try:
-            relative_path(relative)
-        except Refused:
-            continue
-        path = home() / relative
-        entry = manifest[relative]
-        if path.is_file() and not path.is_symlink() and isinstance(entry, dict):
-            uploaded = entry.get("uploaded")
-            rows.append({"path": f"~/{relative}", "size": path.stat().st_size, "uploaded": uploaded if isinstance(uploaded, int) else 0})
-    return rows
+        rows = []
+        for relative in sorted(manifest):
+            # Manifest entries get the same path checks as uploads.
+            try:
+                relative_path(relative)
+            except Refused:
+                continue
+            path = home() / relative
+            entry = manifest[relative]
+            if path.is_file() and not path.is_symlink() and isinstance(entry, dict):
+                uploaded = entry.get("uploaded")
+                rows.append({"path": f"~/{relative}", "size": path.stat().st_size, "uploaded": uploaded if isinstance(uploaded, int) else 0})
+        return rows

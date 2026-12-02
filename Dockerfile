@@ -83,6 +83,24 @@ RUN set -eu; \
 
 RUN useradd --create-home --uid 1000 --user-group --shell /bin/bash opsbox
 
+# Install the complete Codex package, including the Linux sandbox and daemon
+# helpers. The manager and daemon both use the version baked into the image.
+RUN set -eu; \
+    codex_version=0.172.0; \
+    case "$TARGETARCH" in \
+      amd64) codex_arch=x86_64; codex_sha=63e3b00065ed7f62166d0522e17f663cb866a31d80d03e63365482ed34a1d991 ;; \
+      arm64) codex_arch=aarch64; codex_sha=faf17b8071927f33346a805dc8cb45de4e08c0d75cf0e5e68cecddca28b8861e ;; \
+      *) exit 1 ;; \
+    esac; \
+    codex_asset="codex-package-${codex_arch}-unknown-linux-musl.tar.gz"; \
+    curl -fsSL --retry 3 -o /tmp/codex-package.tar.gz "https://github.com/openai/codex/releases/download/rust-v${codex_version}/${codex_asset}"; \
+    printf '%s  %s\n' "$codex_sha" /tmp/codex-package.tar.gz | sha256sum -c -; \
+    install -d -m 0755 /opt/codex /etc/codex; \
+    tar --no-same-owner -xzf /tmp/codex-package.tar.gz -C /opt/codex; \
+    ln -s /opt/codex/bin/codex /usr/local/bin/codex; \
+    printf '[features]\ndaemon_updates = false\n' > /etc/codex/requirements.toml; \
+    rm /tmp/codex-package.tar.gz
+
 # gh and Claude Code have no official image. The keys are pinned by sha256,
 # so a changed key fails the build instead of being trusted silently. When a
 # vendor rotates a key, check the new fingerprint against its documentation

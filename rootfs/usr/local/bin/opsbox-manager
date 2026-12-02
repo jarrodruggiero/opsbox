@@ -12,7 +12,8 @@ from pathlib import Path
 
 sys.path.insert(0, "/usr/local/lib")
 
-from opsbox.manager import conversations, keys, render, resumed, served, sessions, shell, supervisor, web  # noqa: E402
+from opsbox.manager import codex, conversations, keys, render, resumed, served, sessions, shell, supervisor, web  # noqa: E402
+from opsbox.manager.config import Config  # noqa: E402
 
 
 def mirror(console: supervisor.Console) -> None:
@@ -27,26 +28,40 @@ def mirror(console: supervisor.Console) -> None:
 def main() -> int:
     home = Path(os.environ["HOME"])
     state = home / ".config/opsbox/manager"
-    workdir = os.environ.get("OPSBOX_WORKDIR", str(home / "workspace"))
+    try:
+        config = Config(home)
+    except (OSError, ValueError) as error:
+        print(f"opsbox-manager: {error}", file=sys.stderr)
+        return 1
+    workdir = config.workdir
     Path(workdir).mkdir(parents=True, exist_ok=True)
     console = supervisor.Console()
     threading.Thread(target=mirror, args=(console,), daemon=True).start()
     rc = supervisor.RemoteControl(
         console, workdir=workdir, args=["--spawn", "same-dir", *sys.argv[1:]],
         env_file=keys.env_path(), owner_file=state / "owner",
+        base_env=config.environment,
+    )
+    codex_console = supervisor.Console()
+    codex_rc = codex.RemoteControl(
+        codex_console, home=home / ".codex", workdir=workdir,
+        env_file=keys.env_path(), owner=lambda: manager.codex_owner(), base_env=config.environment,
     )
     index = conversations.Index(home / ".claude/projects")
     held = resumed.Resumed(
         state=state, home=home, workdir=workdir, index=index,
-        env_file=keys.env_path(), owner_file=state / "owner",
+        env_file=keys.env_path(), owner_file=state / "owner", base_env=config.environment,
     )
     manager = web.Manager(
         home=home, rc=rc, console=console,
         sessions=sessions.Sessions(state),
         render=render.page,
         static_dir=Path("/usr/local/lib/opsbox/manager/static"),
-        hosts=os.environ.get("OPSBOX_MANAGER_HOSTS", "").split(","),
-        shells=shell.Shells(workdir=workdir, env_file=keys.env_path()),
+        hosts=config.hosts,
+        shells=shell.Shells(workdir=workdir, env_file=keys.env_path(), base_env=config.environment),
+        codex_rc=codex_rc,
+        codex_console=codex_console,
+        config=config,
         index=index, resumed=held,
     )
     manager.clear_stale_signins()
@@ -54,31 +69,36 @@ def main() -> int:
     reopen = served.to_reopen(noted, home / ".claude/projects", workdir)
     # Remote Control first: it needs no port, and a box that's already set up
     # keeps working even if the page can't listen.
-    rc.start()
-    try:
-        # The conversations that were open when the box stopped, each its own
-        # process: Remote Control doesn't bring these back, because it never ran them.
-        held.start()
-        # Away longer than Remote Control's window, the sessions it was serving
-        # don't come back with it: open them here instead.
-        if reopen:
-            count = "the conversation" if len(reopen) == 1 else f"the {len(reopen)} conversations"
-            console.note(f"Remote Control was away over {served.WINDOW // 3600} hours: reopening {count} it was serving")
-            for conversation_id in reopen:
-                conversation = index.get(conversation_id)
-                if conversation is not None:
-                    held.open(conversation)
-            # They're held now, and saved with the rest: a later start mustn't
-            # reopen one the person has closed since.
-            noted.clear()
-    except Exception as failed:
-        # Whatever went wrong, Remote Control and the page come up anyway: the
-        # page lists every conversation to open by hand.
-        traceback.print_exc(file=sys.stderr)
-        console.note(f"couldn't reopen conversations: {failed}")
-    noted.start()
+    if manager.enabled("claude"):
+        rc.start()
+        try:
+            # The conversations that were open when the box stopped, each its own
+            # process: Remote Control doesn't bring these back, because it never ran them.
+            held.start()
+            # Away longer than Remote Control's window, the sessions it was serving
+            # don't come back with it: open them here instead.
+            if reopen:
+                count = "the conversation" if len(reopen) == 1 else f"the {len(reopen)} conversations"
+                console.note(f"Remote Control was away over {served.WINDOW // 3600} hours: reopening {count} it was serving")
+                for conversation_id in reopen:
+                    conversation = index.get(conversation_id)
+                    if conversation is not None:
+                        held.open(conversation)
+                # They're held now, and saved with the rest: a later start mustn't
+                # reopen one the person has closed since.
+                noted.clear()
+        except Exception as failed:
+            # Whatever went wrong, Remote Control and the page come up anyway: the
+            # page lists every conversation to open by hand.
+            traceback.print_exc(file=sys.stderr)
+            console.note(f"couldn't reopen conversations: {failed}")
+        noted.start()
+    elif manager.mode is None:
+        manager.box_status()  # Adopt a box already authenticated with the old CLI flow.
+    if manager.enabled("codex"):
+        codex_rc.start()
     done = threading.Event()
-    port = int(os.environ.get("OPSBOX_MANAGER_PORT", "8080"))
+    port = config.port
     try:
         server = web.serve(manager, port=port)
     except OSError as failed:
@@ -94,10 +114,12 @@ def main() -> int:
         noted.stop()
         # Side by side: each can take seconds to exit, and Docker kills the
         # container ten seconds after asking.
-        stopping = threading.Thread(target=rc.stop)
-        stopping.start()
+        stopping = [threading.Thread(target=rc.stop), threading.Thread(target=codex_rc.stop)]
+        for thread in stopping:
+            thread.start()
         held.stop_all()
-        stopping.join()
+        for thread in stopping:
+            thread.join()
         done.set()
         if server is not None:
             # shutdown() waits for serve_forever to return, so not from its own thread.

@@ -19,8 +19,8 @@
      (stops a setuid binary from raising privileges), hostname opsbox (fixed
      session name across updates), restart=unless-stopped (see point 4).
   3. After the first start, open the WebUI (the manager page, port 8080 on
-     the container's br0 address) to sign in to Claude and answer its
-     first-start questions. It is plain HTTP: keep br0's address off the
+     the container's br0 address) to set up Claude Code, Codex, or both.
+     It is plain HTTP: keep br0's address off the
      internet.
 
   4. Restart policy: dockerMan sets no restart policy by default. The
@@ -39,12 +39,12 @@
   <Support>https://github.com/jarrodruggiero/opsbox/issues</Support>
   <Project>https://github.com/jarrodruggiero/opsbox</Project>
   <Overview>
-    Claude Code Remote Control with a homelab toolchain: kubectl, talosctl,
+    Claude Code and Codex Remote Control with a homelab toolchain: kubectl, talosctl,
     Terraform, Helm, gh and more. The keys live only in the Home path.
     SETUP: create a share of its own with SMB and NFS export off, and a
     folder in it named home, owned by 1000:1000 with mode 0700; set an
-    address for br0; start it; then open the WebUI to sign in to Claude.
-    Unofficial; not affiliated with Anthropic.
+    address for br0; start it; then open the WebUI to set up your providers.
+    Unofficial. No affiliation with Anthropic or OpenAI.
   </Overview>
   <Category>Tools: Productivity:</Category>
   <WebUI>http://[IP]:[PORT:8080]/</WebUI>

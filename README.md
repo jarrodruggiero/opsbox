@@ -2,13 +2,12 @@
 
 # opsbox
 
-A container image that runs [Claude Code Remote
-Control](https://code.claude.com/docs/en/remote-control) with a homelab
-operations toolchain. Start a session from the Claude app on your phone, and
-Claude works on a box that has your kubeconfig, talosconfig, SSH keys and
-repositories, not on your laptop.
+A container image for [Claude Code Remote Control](https://code.claude.com/docs/en/remote-control)
+and [Codex Remote Control](https://learn.chatgpt.com/docs/developer-commands?surface=cli#codex-remote-control)
+with a homelab operations toolchain. Run either service or both. Coding sessions
+use the kubeconfig, talosconfig, SSH keys and repositories on the box.
 
-Unofficial; not affiliated with Anthropic.
+Unofficial. No affiliation with Anthropic or OpenAI.
 
 ## What's in it
 
@@ -16,6 +15,7 @@ Unofficial; not affiliated with Anthropic.
 | --- | --- | --- |
 | kubectl, talosctl, Terraform, TFLint, terraform-docs, uv, Node.js and npm, the Docker CLI with buildx and compose, cilium-cli, restic, ShellCheck, mise | Each project's own image, pinned by digest | Dependabot pull requests |
 | Claude Code (stable channel), gh | The vendor's signed apt repository | Every build: weekly in `:dev`, and each release |
+| Codex | The official, checksummed Linux package for each architecture | Update the version and checksums in the Dockerfile |
 | Helm 4 | The official tarball from get.helm.sh, checked against its maintainers' signature | Every build: weekly in `:dev`, and each release |
 | git, ssh, curl, jq, make, Python 3 with PyYAML, psql, sqlite3, tmux, dig, ping, nc, rsync and GNU coreutils | Debian 13 (trixie) | Every build, Debian security fixes included: weekly in `:dev`, and each release |
 
@@ -33,20 +33,32 @@ are private to it.
 [`compose.yaml`](compose.yaml) is a complete example. After the first start,
 open the manager page at `http://<the box's address>:8080/`:
 
-1. **Sign in to Claude.** The page gives you a claude.ai link: sign in there,
-   2FA included, and paste the code claude.ai shows into the page. Pasting it is
-   the last step. Remote Control needs a claude.ai sign-in on a Pro, Max, Ultra,
-   Team or Enterprise plan; a `claude setup-token` token or an API key can't
-   start it.
-2. **Answer its first-start questions.** Remote Control asks to trust
-   `~/workspace` and to enable itself, once each. The page shows each one with
-   Yes and No, or type the answer in the console.
+1. **Get Started.** Choose Claude Code, Codex, or both. The manager saves
+   the choice in `~/.config/opsbox/config.yaml`.
+2. **Sign in to the selected services.** For Claude Code, open the Claude link
+   and paste the code Claude shows back into opsbox. Remote Control requires
+   a Claude account and an eligible plan. For Codex, enable device-code sign-in
+   in your ChatGPT account or workspace, open the OpenAI link, and enter the code
+   from opsbox there. Return to opsbox and finish sign-in. With both providers,
+   complete both sign-ins to open the manager.
+3. **Connect your clients.** Claude Code asks you to trust `~/workspace` and
+   enable Remote Control. Answer in the **Claude Code Remote Control** console.
+   The box then appears in the Claude app and at claude.ai/code. For Codex,
+   use **Pair device** in the **Codex Remote Control** console, then enter the
+   code in ChatGPT's manual pairing screen if your app offers it. Headless
+   mobile pairing via the Codex CLI is experimental.
 
-The box then shows up under Remote Control in the Claude app and at
-claude.ai/code, and new sessions start in `~/workspace`.
+An existing Claude-only installation keeps its owner and browser sessions.
+Use **Set up Codex** in the Claude account panel to add Codex. The browser
+completing setup stays signed in. Existing shells close and other browsers must
+sign in to both services.
 
-If the network drops for more than about 10 minutes, `claude remote-control`
-exits, and the manager starts it again.
+**The console** shows the configured provider tabs and **Shell**. Each provider's
+Start, Stop, and Restart controls affect its own service. **Shell** opens Bash as
+`opsbox` in `~/workspace`. Its Restart button replaces only this browser's shell
+with a fresh one. Shells survive a page reload and close after 12 hours
+unviewed with nothing running. Shell output stays out of `docker logs`.
+The manager retries remote connections after failures.
 
 **Conversations** lists the box's past conversations, newest first. Open puts
 one back in the Claude app with its history: the manager runs
@@ -62,18 +74,28 @@ serving, and when it starts after a longer outage it opens those itself. Each
 comes back as a new entry in the app, with its history; the old entry stays,
 offline.
 
-**The console** on the page is real. Its Remote Control tab is that process's own
-terminal, and its Shell tab is `bash` on the box as `opsbox`, in `~/workspace`.
-Each browser gets its own shell, which survives a reload, and closes after 12
-hours with nobody viewing it and nothing running in it. What a shell prints stays
-out of `docker logs`.
+### Configuration file
 
-**Who can use the page.** It has no accounts of its own: a browser gets in by
-signing in to Claude as the box's account. The box belongs to the account of
-its first sign-in, so finish setup promptly; after that, any other account is
-refused, even after you sign the box out. To move the box to another account,
-sign it out, then delete `~/.config/opsbox/manager/owner` from a shell on the
-box (`docker exec opsbox rm ~/.config/opsbox/manager/owner`).
+The wizard creates or updates `~/.config/opsbox/config.yaml` inside the Home
+volume. Use [the example](config.yaml) to set the mode, working directory,
+manager port and host names, and environment defaults. Setting `mode` in
+advance skips the provider selection step. Opsbox still asks for the selected
+providers' sign-ins.
+
+`OPSBOX_CONFIG` selects another file. `OPSBOX_MODE`, `OPSBOX_WORKDIR`,
+`OPSBOX_MANAGER_PORT`, and `OPSBOX_MANAGER_HOSTS` override their YAML settings.
+Variables in YAML's `environment` are defaults for both providers and Shell.
+Container environment variables override those defaults, and values saved on
+the Environment page apply last. Restart the container after editing YAML.
+Mount the config directory writable if the wizard should update it. For a
+read-only config, set `mode` before starting.
+
+**Who can use the page.** Opsbox has no accounts of its own. It pins the
+first verified identity for each provider, including the selected organization
+or workspace, and later browsers must prove the same identities. Finish setup
+promptly on a trusted network. When both providers are configured, one login
+alone gives no access. Signing either provider out in the manager revokes the
+browser sessions and closes their shells. The other provider stays connected.
 
 **A signed-in browser is the box's own user:** it can open a shell and read every
 key. The page is plain HTTP, so the sign-in code and the browser's session cross
@@ -122,9 +144,10 @@ in the image. The manager page puts things there three ways:
   sign-in are refused with the reason.
 - **SSH key:** generated on the box, with only its public half shown.
 
-Claude Code keeps its own sign-in and settings in `~/.claude` and
-`~/.claude.json`. Clone repositories into `~/workspace` (see the trust note
-above).
+Claude Code stores its sign-in and settings under `~/.claude` and
+`~/.claude.json`. Codex stores its sign-in, settings and runtime state under
+`~/.codex`. Both providers run as the same user and can reach the box's keys
+and repositories. Use separate Git worktrees for concurrent edits to a repo.
 
 The volume must be owned by uid 1000: `mkdir -m 0700 home && sudo chown
 1000:1000 home`. On every start the entrypoint takes away other users' access
@@ -133,6 +156,45 @@ the keys it holds.
 
 Give the box the narrowest credentials that do the job. Anything that can read
 your kubeconfig can do what your kubeconfig can do, and Claude can read it.
+
+### Provisioning API
+
+The manager can provision its files, environment, and SSH key over HTTP. Set
+`api.token_file` in YAML or `OPSBOX_API_TOKEN_FILE` to an absolute path on the
+box, then restart it. The file must be readable by the opsbox user and contain
+one random bearer token, for example from `openssl rand -hex 32`. A read-only
+secret mount works well. With no token file configured, the API is off.
+
+Send `Authorization: Bearer <token>` on each request. The API works before
+interactive setup, so automation can prepare a fresh box. It uses the
+manager's host allowlist. Use HTTPS over the network and keep the token with
+your other provisioning secrets. Treat it as an admin credential because it
+can write files that affect future sessions. For rotation without a restart,
+mount the secret directory and atomically replace the token file inside it.
+
+| Resource | URL | PUT body | GET and PUT response |
+| --- | --- | --- | --- |
+| File | `/api/v1/files/<path>` | Raw bytes, `application/octet-stream`, up to 1 MiB | `path`, `size`, `revision` |
+| Environment variable | `/api/v1/environment/<name>` | JSON such as `{"value":"Australia/Melbourne","hidden":false}` | `name`, `hidden`, `revision` |
+| SSH key | `/api/v1/ssh-key` | Empty | `public_key`, `fingerprint` |
+
+Use a home-relative path such as `.kube/config`. Percent-encode special
+characters in path segments. The API and manager page use the same storage.
+Files keep mode `0600`, and the file endpoint removes only managed uploads.
+Environment changes apply the next time a shell or provider starts. Names
+that look like credentials are hidden automatically. A hidden variable stays
+hidden until it is deleted.
+
+GET returns `404` for a missing resource. PUT is safe to retry. In particular,
+PUT on the SSH key creates an Ed25519 key only when there is no key. DELETE
+returns `204` even if the resource is already absent. The SSH endpoint returns
+only the public key and its OpenSSH SHA-256 fingerprint. File bytes and
+environment values stay on the box. The opaque revisions let a client detect
+drift without downloading those values.
+
+The endpoints provide create, read, update, and delete operations for a
+Terraform provider. Its SSH resource can use the public key as an output for
+another resource that grants access.
 
 ### Pinned tool versions in a repository
 
@@ -160,6 +222,8 @@ go:
   requirements](https://code.claude.com/docs/en/network-config#network-access-requirements).
   At minimum that's `api.anthropic.com`, `claude.ai`, `claude.com` and
   `platform.claude.com` on 443.
+- **Codex:** allow its outbound authentication and [remote connection traffic](https://learn.chatgpt.com/docs/remote-connections#authentication-and-network-exposure).
+  The manager uses Codex's local daemon and opens no additional inbound port.
 - **Your tools:** GitHub (`github.com`, `api.github.com`, `ghcr.io`), any
   registries you pull from, and your own Kubernetes API, Talos API and SSH
   hosts.

@@ -170,10 +170,14 @@ def context_of(resp: SimpleNamespace) -> dict:
     return json.loads(text[len("<html>"):-len("</html>")])
 
 
-def serve_box(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, render=render_stub):
+def serve_box(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, render=render_stub, *, mode="claude", **options):
     """A manager served on a free port, with a signed-out fake claude, a stub Remote Control and real /bin/sh shells."""
     home = tmp_path / "box"
     home.mkdir()
+    state = home / ".config/opsbox"
+    if mode:
+        state.mkdir(parents=True)
+        (state / "config.yaml").write_text(f"mode: {mode}\n")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("FAKE_CLAUDE_EMAIL", "me@example.com")
     static = tmp_path / "static"
@@ -187,6 +191,7 @@ def serve_box(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, render=re
         render=render, static_dir=static, hosts=["opsbox.home"],
         shells=Shells(workdir=str(home / "workspace"), env_file=keys.env_path(), argv=["/bin/sh"]),
         index=Index(home / ".claude/projects"), resumed=resumed,
+        **options,
     )
     server = web.serve(manager, host="127.0.0.1", port=0)
     thread = threading.Thread(target=server.serve_forever, daemon=True)

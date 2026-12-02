@@ -112,28 +112,30 @@ class Shells:
         workdir: str,
         env_file: Path,
         argv: list[str] | None = None,
+        base_env: dict[str, str] | None = None,
         limit: int = 8,
         idle_seconds: float = 43200,
     ) -> None:
         self.workdir = workdir
         self.env_file = env_file
         self.argv = argv or BASH
+        self.base_env = base_env or {}
         self.limit = limit
         self.idle_seconds = idle_seconds
         self._shells: dict[str, Shell] = {}
         self._lock = threading.Lock()
         threading.Thread(target=self._reap_loop, daemon=True).start()
 
-    def open(self, owner: str, cols: int, rows: int) -> Shell:
+    def open(self, owner: str, cols: int, rows: int, *, replace: bool = False) -> Shell:
         """This browser's shell: the one it has, or a new one."""
         with self._lock:
-            shell = self._shells.get(owner)
-            if shell is not None and shell.running():
-                return shell
+            old = self._shells.get(owner)
+            if not replace and old is not None and old.running():
+                return old
             self._drop_ended()
-            if len(self._shells) >= self.limit:
+            if owner not in self._shells and len(self._shells) >= self.limit:
                 raise Refused("Too many shells are open on the box. Close one first.")
-            env = {**os.environ, "TERM": "xterm-256color", "COLORTERM": "truecolor"}
+            env = {**self.base_env, **os.environ, "TERM": "xterm-256color", "COLORTERM": "truecolor"}
             env.update(read_env_file(self.env_file))
             shell = Shell(self.argv, env=env, cwd=self.workdir, cols=cols, rows=rows)
             try:
@@ -142,7 +144,9 @@ class Shells:
             except OSError as failed:
                 raise Refused(f"The shell couldn't start: {failed.strerror}.") from None
             self._shells[owner] = shell
-            return shell
+        if old is not None:
+            old.close()
+        return shell
 
     def get(self, owner: str) -> Shell | None:
         """This browser's shell, if it has one (ended or not: its last output still shows)."""
@@ -171,11 +175,12 @@ class Shells:
     def reap(self) -> None:
         """Close shells nobody has viewed for the idle limit, if nothing runs in them, and forget ended ones."""
         with self._lock:
-            idle = [o for o, s in self._shells.items() if s.idle_for() > self.idle_seconds and not s.busy()]
-        for owner in idle:
-            self.close(owner)
-        with self._lock:
+            idle = [owner for owner, shell in self._shells.items()
+                    if shell.idle_for() > self.idle_seconds and not shell.busy()]
+            shells = [self._shells.pop(owner) for owner in idle]
             self._drop_ended()
+        for shell in shells:
+            shell.close()
 
     def _reap_loop(self) -> None:
         while True:

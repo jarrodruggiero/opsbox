@@ -34,12 +34,12 @@ not need to.
 
 Two things are not this repository's:
 
-- A vulnerability in a tool the image carries (Claude Code, kubectl, Terraform
+- A vulnerability in a tool the image carries (Claude Code, Codex, kubectl, Terraform
   and the rest). Please report it to that project. Once it ships a fix:
   - Claude Code, gh, Helm and the Debian packages reach `:dev` with the next
     weekly build, and every image with the next release;
   - the tools pinned in the Dockerfile arrive as a Dependabot pull request,
     in `:dev` when it is merged and in the next release after that.
-- What you allow Claude Code to do inside the box. The image keeps your keys
+- What you allow Claude Code or Codex to do inside the box. The image keeps your keys
   in your volume and drops every privilege it can, but anything with your
   kubeconfig can do what your kubeconfig can do.

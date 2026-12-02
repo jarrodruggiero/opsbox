@@ -35,6 +35,7 @@ class Resumed:
         env_file: Path,
         owner_file: Path | None = None,
         claude: str | None = None,
+        base_env: dict[str, str] | None = None,
     ) -> None:
         self.path = state / "conversations.json"
         self.home = home
@@ -43,6 +44,8 @@ class Resumed:
         self.env_file = env_file
         self.owner_file = owner_file
         self.claude = claude
+        # The configuration's environment defaults, as Remote Control gets them.
+        self.base_env = base_env or {}
         self._held: dict[str, RemoteControl] = {}
         self._lock = threading.Lock()
 
@@ -83,6 +86,7 @@ class Resumed:
             env_file=self.env_file,
             claude=self.claude,
             owner_file=self.owner_file,
+            base_env=self.base_env,
             command=["--resume", conversation.id, "--remote-control"],
             name="the conversation",
             questions=False,

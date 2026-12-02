@@ -119,9 +119,11 @@ def _topbar(ctx: dict) -> str:
     """The bar along the top: the name, Remote Control's state and who the box is signed in as."""
     email = ctx["box"].get("email")
     who = f'<span class="who">{e(email)}</span>' if email else ""
+    mode = ctx.get("mode", "claude")
+    active = ctx["codex_rc"] if mode == "codex" else ctx["rc"]
     return (
         f'<header class="topbar"><a class="brand" href="/">{MARK}<span>opsbox</span></a>'
-        f'<span class="spacer"></span>{who}{_status(ctx["rc"])}</header>'
+        f'<span class="spacer"></span>{who}{_status(active)}</header>'
     )
 
 
@@ -171,31 +173,123 @@ def _signin(ctx: dict) -> str:
     return "".join(parts)
 
 
+def _setup(ctx: dict) -> str:
+    if ctx["setup_step"] == "welcome":
+        return (
+            '<div class="setup-welcome"><a class="button primary" href="/setup">Get Started</a></div>'
+        )
+    options = "".join(
+        f'<label class="provider"><input type="radio" name="mode" value="{mode}" required><span>{label}</span></label>'
+        for mode, label in (("claude", "Claude Code"), ("codex", "Codex"), ("both", "Claude Code and Codex"))
+    )
+    return (
+        '<section class="panel signin"><h1>Choose how to use opsbox</h1>'
+        f'<form method="post" action="/setup/choose">{_field(ctx["presession"])}'
+        f'<fieldset class="providers" aria-label="Remote session providers">{options}</fieldset>'
+        '<div class="formactions spread"><a class="button secondary" href="/">Back</a>'
+        '<button class="primary">Continue</button></div>'
+        '</form></section>'
+    )
+
+
+def _codex_signin(ctx: dict) -> str:
+    login = ctx.get("codex_login", {})
+    form_ctx = {"csrf": ctx["presession"]}
+    heading = "h2" if ctx["session"] else "h1"
+    parts = [f'<section class="panel signin"><{heading}>Sign in to Codex</{heading}>']
+    if prompt := login.get("prompt"):
+        url, code = prompt
+        # The server validates the destination before creating the prompt.
+        parts.append(
+            '<ol class="steps"><li>Open OpenAI and enter this code when asked.'
+            f'<div class="actions"><code class="device-code">{e(code)}</code>'
+            f'<button class="secondary small" type="button" data-copy="{e(code)}">Copy</button></div>'
+            f'<a class="button secondary" href="{e(url)}" target="_blank" rel="noopener noreferrer">Open OpenAI</a></li>'
+            '<li>Return here after you’ve signed in.</li></ol>'
+            '<div class="formactions spread">'
+            f'{_form(form_ctx, "/signin/codex/cancel", "Cancel", css="text")}'
+            f'{_form(form_ctx, "/signin/codex/finish", "Finish signing in", css="primary")}</div>'
+        )
+    else:
+        if ctx.get("mode") == "both":
+            parts.append('<p class="sub">Sign in to Codex first, then Claude Code.</p>')
+        parts.append(
+            f'<div class="formactions">{_form(form_ctx, "/signin/codex/start", "Sign in with ChatGPT", css="primary")}</div>'
+        )
+    parts.append("</section>")
+    return "".join(parts)
+
+
+def _sign_in_page(ctx: dict) -> str:
+    mode = ctx.get("mode", "claude")
+    if mode is None:
+        return _setup(ctx)
+    if mode == "codex" or (mode == "both" and not ctx["codex_login"]["proved"]):
+        return _codex_signin(ctx)
+    return _signin(ctx)
+
+
 def _console(ctx: dict) -> str:
-    """Remote Control's buttons and any question it's asking, and the terminals manager.js puts here."""
-    rc = ctx["rc"]
+    """The configured provider consoles and the session's shell."""
+    mode = ctx.get("mode", "claude")
+    providers = []
+    if mode in ("claude", "both"):
+        providers.append(("rc", "Claude Code Remote Control", ctx["rc"]))
+    if mode in ("codex", "both"):
+        providers.append(("codex", "Codex Remote Control", ctx["codex_rc"]))
+    panels = [*providers, ("shell", "Shell", {})]
+    tabs, actions, panes = [], [], []
+    for index, (name, label, data) in enumerate(panels):
+        selected = "false" if index else "true"
+        hidden = " hidden" if index else ""
+        tabs.append(
+            f'<button type="button" role="tab" class="tab" id="tab-{name}" data-tab="{name}"'
+            f' aria-selected="{selected}" aria-controls="pane-{name}">{label}</button>'
+        )
+        panes.append(
+            f'<div class="terminal" id="pane-{name}" role="tabpanel" aria-labelledby="tab-{name}"{hidden}></div>'
+        )
+        if name == "shell":
+            controls = '<button type="button" class="secondary" id="shell-restart">Restart</button>'
+        else:
+            controls = _remote_actions(ctx, name, data)
+        actions.append(f'<div class="actions" id="{name}-actions" data-actions="{name}"{hidden}>{controls}</div>')
+    question = _question(ctx) if mode in ("claude", "both") else ""
+    first, _, data = panels[0]
+    detail = detail_line(data) if first == "rc" else data.get("detail", "")
+    pairing = (
+        '<div class="callout" id="pair-result" role="status" hidden></div>' if mode in ("codex", "both") else ""
+    )
+    return (
+        '<section class="panel" id="console"><div class="panelhead"><div class="headgroup"><h2>Console</h2>'
+        f'<div class="tabs" role="tablist" aria-label="Console">{"".join(tabs)}</div>'
+        f'<p class="sub" id="rc-detail">{e(detail)}</p></div>{"".join(actions)}</div>'
+        f'{question}{pairing}<div class="termframe">{"".join(panes)}'
+        '</div><noscript><p class="sub">The console needs JavaScript.</p></noscript></section>'
+    )
+
+
+def _remote_actions(ctx: dict, provider: str, rc: dict) -> str:
     state = rc.get("state", "")
     actions = []
     for name, label, css in (("start", "Start", "primary"), ("stop", "Stop", "secondary"), ("restart", "Restart", "secondary")):
         states = ACTION_STATES[name]
         hidden = "" if state in states else " hidden"
-        actions.append(_form(ctx, f"/rc/{name}", label, css=css, fetch=True, attrs=f' data-show="{" ".join(states)}"{hidden}'))
-    question = rc.get("question")
+        actions.append(_form(ctx, f"/{provider}/{name}", label, css=css, fetch=True, attrs=f' data-show="{" ".join(states)}"{hidden}'))
+    if provider == "codex":
+        hidden = "" if state == "running" else " hidden"
+        actions.insert(0, f'<button type="button" class="secondary" id="codex-pair" data-show="running"{hidden}>Pair device</button>')
+    return "".join(actions)
+
+
+def _question(ctx: dict) -> str:
+    question = ctx["rc"].get("question")
     return (
-        '<section class="panel" id="console"><div class="panelhead"><div class="headgroup"><h2>Console</h2>'
-        '<div class="tabs" role="tablist" aria-label="Console">'
-        '<button type="button" role="tab" class="tab" id="tab-rc" aria-selected="true" aria-controls="pane-rc">Remote Control</button>'
-        '<button type="button" role="tab" class="tab" id="tab-shell" aria-selected="false" aria-controls="pane-shell">Shell</button>'
-        f'</div><p class="sub" id="rc-detail">{e(detail_line(rc))}</p></div>'
-        f'<div class="actions" id="rc-actions">{"".join(actions)}</div></div>'
         f'<div class="callout" id="rc-question"{"" if question else " hidden"}>'
         f'<p id="rc-question-text">{e(question or "")}</p><div class="actions">'
         f'{_form(ctx, "/rc/answer", "Yes", css="primary", fetch=True, fields={"answer": "yes", "question": question or ""})}'
         f'{_form(ctx, "/rc/answer", "No", fetch=True, fields={"answer": "no", "question": question or ""})}'
-        '</div></div><div class="termframe">'
-        '<div class="terminal" id="pane-rc" role="tabpanel" aria-labelledby="tab-rc"></div>'
-        '<div class="terminal" id="pane-shell" role="tabpanel" aria-labelledby="tab-shell" hidden></div>'
-        '</div><noscript><p class="sub">The console needs JavaScript.</p></noscript></section>'
+        '</div></div>'
     )
 
 
@@ -287,7 +381,7 @@ def _environment(ctx: dict) -> str:
     listing = f'<ul class="rows">{rows}</ul>' if rows else '<p class="empty">No settings yet.</p>'
     return (
         '<section class="panel" id="environment"><div class="panelhead"><div><h2>Environment</h2>'
-        '<p class="sub">Restart Remote Control to apply.</p></div></div>'
+        '<p class="sub">Restart the console that needs the new settings.</p></div></div>'
         f'{listing}<form class="stacked" method="post" action="/env" id="env-form">{_field(ctx["csrf"])}'
         '<div class="fieldrow"><div class="field"><label for="env-name">Name</label>'
         '<input id="env-name" name="name" placeholder="DOCKER_HOST" spellcheck="false" autocapitalize="none" autocomplete="off" required></div>'
@@ -344,20 +438,43 @@ def _claude(ctx: dict) -> str:
     if box.get("unknown"):
         who = "Couldn't check Claude's sign-in just now."
     confirm = "Sign the box out of Claude? Remote Control stops, and every browser is signed out. The keys are kept, and only this account can sign it back in."
+    upgrade = _form(ctx, "/setup/add-codex", "Set up Codex", css="secondary small") if ctx.get("can_add_codex") else ""
     return (
         '<section class="panel" id="claude"><div class="panelhead"><div><h2>Claude</h2>'
-        f'<p class="sub">{who}</p></div><div class="actions">{_form(ctx, "/box/signout", "Sign the box out", css="danger small", confirm=confirm)}</div></div></section>'
+        f'<p class="sub">{who}</p></div><div class="actions">{upgrade}{_form(ctx, "/box/signout", "Sign Claude out", css="danger small", confirm=confirm)}</div></div></section>'
+    )
+
+
+def _codex_account(ctx: dict) -> str:
+    signed_in = ctx["codex_signed_in"]
+    confirm = "Sign the box out of ChatGPT? Codex Remote Control stops and every browser is signed out. The keys are kept."
+    control = (
+        _form(ctx, "/codex/signout", "Sign Codex out", css="danger small", confirm=confirm) if signed_in
+        else _form({"csrf": ctx["presession"]}, "/signin/codex/start", "Sign in to Codex", css="secondary small")
+    )
+    label = "Signed in to ChatGPT" if signed_in else "Not signed in to ChatGPT"
+    return (
+        '<section class="panel" id="codex"><div class="panelhead"><div><h2>Codex</h2>'
+        f'<p class="sub">{label}</p></div><div class="actions">{control}</div></div></section>'
     )
 
 
 def _signed_in(ctx: dict) -> str:
     """The whole page for a browser with a session."""
     box = ctx["box"]
-    signin = _signin(ctx) if not box.get("loggedIn") and not box.get("unknown") else ""
+    mode = ctx.get("mode", "claude")
+    codex_login = ctx.get("codex_login", {})
+    signin = ""
+    if codex_login.get("prompt"):
+        signin = _codex_signin(ctx)
+    elif codex_login.get("proved") or (mode == "claude" and not box.get("loggedIn") and not box.get("unknown")):
+        signin = _signin(ctx)
+    claude = _claude(ctx) if mode in ("claude", "both") else ""
+    codex_account = _codex_account(ctx) if mode in ("codex", "both") else ""
     return (
         f'<main>{_notices(ctx)}{signin}{_console(ctx)}{_conversations(ctx)}'
         f'<div class="twoup">{_files(ctx)}{_environment(ctx)}</div>'
-        f'<div class="twoup">{_ssh(ctx)}{_browsers(ctx)}</div>{_claude(ctx)}</main>'
+        f'<div class="twoup">{_ssh(ctx)}{_browsers(ctx)}</div>{claude}{codex_account}</main>'
         '<dialog id="confirm" aria-labelledby="confirm-text"><p id="confirm-text"></p>'
         '<form method="dialog" class="formactions"><button class="secondary" value="cancel">Cancel</button>'
         '<button class="solid-danger" id="confirm-ok" value="ok">Confirm</button></form></dialog>'
@@ -367,8 +484,9 @@ def _signed_in(ctx: dict) -> str:
 def page(ctx: dict) -> str:
     """The whole page for one request's context."""
     if ctx["session"]:
-        rc = ctx["rc"]
-        body_tag = f'<body data-state="{e(rc.get("state", ""))}" data-signed-in="{1 if ctx["box"].get("loggedIn") else 0}">'
+        mode = ctx.get("mode", "claude")
+        body_tag = (f'<body data-state="{e(mode)}" data-signed-in="{int(bool(ctx["box"].get("loggedIn")))}"'
+                    f' data-signed-codex="{int(bool(ctx.get("codex_signed_in")))}">')
         meta = f'<meta name="csrf-token" content="{e(ctx["csrf"])}">'
         content = _topbar(ctx) + _signed_in(ctx)
         scripts = (
@@ -379,9 +497,10 @@ def page(ctx: dict) -> str:
     else:
         body_tag = '<body class="outside">'
         meta = ""
+        brand_tag = "h1" if ctx.get("mode", "claude") is None and ctx["setup_step"] == "welcome" else "div"
         content = (
-            f'<main class="narrow"><div class="lockup">{MARK}<span>opsbox</span></div>'
-            f"{_notices(ctx)}{_signin(ctx)}</main>"
+            f'<main class="narrow"><{brand_tag} class="lockup">{MARK}<span>opsbox</span></{brand_tag}>'
+            f"{_notices(ctx)}{_sign_in_page(ctx)}</main>"
         )
         scripts = '<script src="/static/manager.js" defer></script>'
     head = (

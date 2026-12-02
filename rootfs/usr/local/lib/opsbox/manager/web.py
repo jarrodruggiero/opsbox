@@ -1,8 +1,8 @@
 """The manager's HTTP server: routes, security headers, browser sign-in, the
 actions, a JSON status endpoint, and the live console stream.
 
-The page has no accounts of its own. A browser earns a session by signing in
-to Claude:
+The page has no accounts of its own. A browser proves the owner accounts for
+each configured provider before it earns a session. For Claude:
   - while the box is signed out, that sign-in IS the box's sign-in;
   - once it's signed in, a new browser signs in with a throwaway
     CLAUDE_CONFIG_DIR. It gets a session only if that account (email and
@@ -12,11 +12,16 @@ browser's check.
 
 The box belongs to the account of its first sign-in, recorded in
 ~/.config/opsbox/manager/owner (or adopted from a box already signed in). After
-that, a sign-in as any other account is refused, even while the box is signed
+that, a sign-in as any other Claude account is refused, even while the box is signed
 out, so signing the box out never hands it and its keys to the next visitor.
 Changing the account means signing the box out, then deleting that file from a
 shell on the box. And a
 status that can't be read is never taken for "signed out".
+
+Codex uses native device authorization in a throwaway CODEX_HOME. The box
+pins the verified ChatGPT user and workspace; browser verification leaves the
+box's live credentials intact. In dual mode the same browser then verifies
+Claude before either proof can grant it a session.
 
 A sign-in belongs to the browser that started it. Only that browser sees its
 link and can finish or cancel it. Otherwise, during first setup, anyone on the
@@ -63,7 +68,8 @@ import traceback
 import urllib.parse
 from pathlib import Path
 
-from . import claude, files, keys, served
+from . import api, claude, codex, files, keys, served
+from .config import MODES, Config
 from .render import conversation_status
 from .sessions import _write_private, session_id
 from .supervisor import STATE_LABELS, detail_line
@@ -101,6 +107,7 @@ MESSAGES = {
     "browser-signed-out": "This browser is signed out.",
     "all-signed-out": "Every browser is signed out.",
     "box-signed-out": "The box is signed out of Claude.",
+    "codex-signed-out": "The box is signed out of ChatGPT.",
     "other-signed-out": "That browser is signed out.",
     "saved": "Saved.",
     "uploaded": "Uploaded.",
@@ -199,6 +206,10 @@ class Manager:
         shells=None,
         index=None,
         resumed=None,
+        codex_rc=None,
+        codex_console=None,
+        codex_binary: str = codex.CODEX,
+        config: Config | None = None,
     ) -> None:
         self.home = home
         self.rc = rc
@@ -221,9 +232,168 @@ class Manager:
         self._box_cache: tuple[float, dict] | None = None
         self._box_lock = threading.Lock()
         self._box_generation = 0
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.signin_dir = home / ".config/opsbox/manager/signin"
         self.owner_path = home / ".config/opsbox/manager/owner"
+        self.config = config or Config(home)
+        self.codex_owner_path = self.owner_path.with_name("codex-owner")
+        self._codex_owner = self._read_codex_owner()
+        self.codex_rc = codex_rc
+        self.codex_console = codex_console
+        self.codex_binary = codex_binary
+        self.codex_home = home / ".codex"
+        self.codex_flow = None
+        self.codex_actor = None
+        self.codex_prompt = None
+        self.codex_proof = None
+        self.codex_timer = None
+        self.codex_upgrade = None
+
+    def _read_codex_owner(self) -> tuple[str, str] | None:
+        try:
+            owner = json.loads(self.codex_owner_path.read_text())
+        except FileNotFoundError:
+            return None
+        if not isinstance(owner, list) or len(owner) != 2 or not all(isinstance(value, str) and value for value in owner):
+            raise ValueError("Invalid opsbox Codex owner.")
+        return owner[0], owner[1]
+
+    @property
+    def mode(self) -> str | None:
+        # An existing Claude box keeps its owner and its browser sessions.
+        return self.config.mode or ("claude" if self.owner_path.exists() else None)
+
+    def enabled(self, provider: str) -> bool:
+        return self.mode in (provider, "both")
+
+    def choose_mode(self, mode: str) -> None:
+        with self.lock:
+            if self.mode is None and claude.identity(self.box_status()) is not None:
+                raise ValueError("This box already belongs to a Claude account.")
+            if self.mode is not None:
+                raise ValueError("This box already has a provider configuration.")
+            if mode not in MODES or (mode != "claude" and self.codex_rc is None):
+                raise ValueError("Choose Claude Code, Codex, or both.")
+            self.config.set_mode(mode)
+
+    def valid_session(self, token: str | None) -> bool:
+        mode = self.mode
+        return mode is not None and self.sessions.valid(token, mode=mode)
+
+    def codex_owner(self) -> tuple[str, str] | None:
+        return self._codex_owner
+
+    def codex_signed_in(self) -> bool:
+        owner = self.codex_owner()
+        return owner is not None and codex.identity(self.codex_home / "auth.json") == owner
+
+    def _clear_codex(self) -> None:
+        if self.codex_timer is not None:
+            self.codex_timer.cancel()
+        if self.codex_flow is not None:
+            self.codex_flow.close()
+            shutil.rmtree(self.codex_flow.home, ignore_errors=True)
+        self.codex_flow = self.codex_actor = self.codex_prompt = None
+        self.codex_proof = self.codex_upgrade = self.codex_timer = None
+
+    def _expire_codex(self, flow) -> None:
+        with self.lock:
+            if self.codex_flow is flow:
+                if self.mode == "both":
+                    self._clear_flow()
+                self._clear_codex()
+
+    def codex_login(self, actor: str | None) -> dict:
+        with self.lock:
+            mine = self.codex_flow is not None and _same(actor or "", self.codex_actor or "")
+            return {"active": self.codex_flow is not None, "mine": mine,
+                    "prompt": self.codex_prompt if mine else None, "proved": mine and self.codex_proof is not None}
+
+    def start_codex(self, actor: str, upgrade: str | None = None) -> None:
+        with self.lock:
+            if upgrade:
+                if self.mode != "claude" or not self.valid_session(upgrade):
+                    raise ValueError("Sign in to Claude to add Codex.")
+                if not self.config.can_set_mode():
+                    raise ValueError("Set the provider mode to both in the opsbox config on the host.")
+            elif not self.enabled("codex"):
+                raise ValueError("Codex is not configured on this box.")
+            if self.codex_rc is None:
+                raise ValueError("Codex Remote Control is unavailable.")
+            self._clear_flow()
+            self._clear_codex()
+            root = self.signin_dir / "codex"
+            root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            flow = codex.LoginFlow(Path(tempfile.mkdtemp(dir=root)), self.codex_binary)
+            self.codex_flow, self.codex_actor, self.codex_upgrade = flow, actor, upgrade
+            try:
+                self.codex_prompt = flow.start()
+            except (OSError, ValueError):
+                self._clear_codex()
+                raise
+            self.codex_timer = threading.Timer(900, self._expire_codex, args=(flow,))
+            self.codex_timer.daemon = True
+            self.codex_timer.start()
+
+    def _connect_codex(self, mode: str) -> None:
+        new_signin = not self.codex_signed_in()
+        enable = self.mode != mode
+        if new_signin:
+            codex.install_login(self.codex_flow.auth_path, self.codex_home)
+        if self.codex_owner() is None:
+            _write_private(self.codex_owner_path, json.dumps(self.codex_proof))
+            self._codex_owner = self.codex_proof
+        if enable:
+            self.config.set_mode(mode)
+            self.sessions.revoke_all()
+            self.shells.close_all()
+        if new_signin or enable:
+            self.codex_rc.start()
+
+    def finish_codex(self, actor: str, label: str) -> str | None:
+        with self.lock:
+            if not self.codex_login(actor)["mine"] or self.codex_prompt is None:
+                raise ValueError("Start signing in to Codex in this browser first.")
+            try:
+                proof = self.codex_flow.account()
+            except ValueError:
+                self._clear_codex()
+                raise
+            if proof is None:
+                raise ValueError("Finish signing in on the OpenAI page, then try again.")
+            try:
+                if self.codex_owner() not in (None, proof):
+                    raise WrongAccount("That's a different ChatGPT account or workspace from the one this box uses.")
+                upgrade = self.codex_upgrade
+                if upgrade and not self.valid_session(upgrade):
+                    raise ValueError("Sign in to Claude again before adding Codex.")
+            except ValueError:
+                self._clear_codex()
+                raise
+            self.codex_proof = proof
+            self.codex_prompt = None
+            self.codex_flow.close()
+            if self.mode == "both" and not upgrade:
+                return None
+            try:
+                self._connect_codex("both" if upgrade else "codex")
+            finally:
+                self._clear_codex()
+            return self.sessions.issue(label, mode=self.mode)
+
+    def cancel_codex(self, actor: str) -> None:
+        with self.lock:
+            if self.codex_login(actor)["mine"]:
+                self._clear_flow()
+                self._clear_codex()
+
+    def sign_codex_out(self) -> None:
+        with self.lock:
+            self.sessions.revoke_all()
+            self.shells.close_all()
+            self._clear_flow()
+            self._clear_codex()
+            self.codex_rc.sign_out()
 
     def owner(self) -> tuple[str, str] | None:
         """The (email, orgId) this box belongs to, or None before its first sign-in."""
@@ -241,7 +411,8 @@ class Manager:
         for leftover in self.signin_dir.iterdir():
             # Never follow a link out of the directory.
             if leftover.is_dir() and not leftover.is_symlink():
-                claude.logout(config_dir=str(leftover), claude=self.claude_path)
+                if leftover.name != "codex":
+                    claude.logout(config_dir=str(leftover), claude=self.claude_path)
                 shutil.rmtree(leftover, ignore_errors=True)
             else:
                 leftover.unlink(missing_ok=True)
@@ -269,8 +440,11 @@ class Manager:
         # A box signed in before the manager existed (the CLI, an older image)
         # is adopted: its account becomes the owner.
         account = claude.identity(status)
-        if account is not None:
+        if account is not None and self.mode != "codex" and generation == self._box_generation:
+            adopt_legacy = self.mode is None
             self._record_owner(account)
+            if adopt_legacy:
+                self.rc.start()
         return status
 
     def forget_box_status(self) -> None:
@@ -291,6 +465,10 @@ class Manager:
     def start_signin(self, owner: str) -> str:
         """Start signing in, cancelling any other sign-in; return the claude.ai link."""
         with self.lock:
+            if not self.enabled("claude"):
+                raise ValueError("Choose a setup that includes Claude Code first.")
+            if self.mode == "both" and not self.codex_login(owner)["proved"]:
+                raise ValueError("Sign in to Codex in this browser first.")
             self._clear_flow()
             if self.box_status().get("error"):
                 # Unknown is not signed out: a box sign-in now would run over
@@ -320,6 +498,9 @@ class Manager:
         with self.lock:
             if not self.signin_mine(owner):
                 raise ValueError("No sign-in is in progress in this browser. Start again.")
+            mode = self.mode
+            if mode == "both" and not self.codex_login(owner)["proved"]:
+                raise ValueError("Sign in to Codex in this browser first.")
             # A malformed code raises ValueError here and leaves the sign-in
             # running, so the browser can paste it again.
             try:
@@ -342,22 +523,26 @@ class Manager:
                         self.forget_box_status()
                         raise WrongAccount("That's a different Claude account from the one this box uses.")
                     self._record_owner(account)
-                    token = self.sessions.issue(label)
                     # It only wakes Remote Control; it never starts a second one.
                     self.rc.start()
                     # What was open when the box was signed out opens again.
                     if self.resumed is not None:
                         self.resumed.start()
-                    return token
-                browser = None
-                if ok:
-                    browser = claude.identity(claude.auth_status(config_dir=self.login_dir, claude=self.claude_path))
-                claude.logout(config_dir=self.login_dir, claude=self.claude_path)
-                if browser is None:
-                    raise ValueError("Claude didn't accept that code. Start again.")
-                if browser != (self.owner() or self.box_identity()):
-                    raise WrongAccount("That's a different Claude account from the one this box uses.")
-                return self.sessions.issue(label)
+                else:
+                    browser = None
+                    if ok:
+                        browser = claude.identity(claude.auth_status(config_dir=self.login_dir, claude=self.claude_path))
+                    claude.logout(config_dir=self.login_dir, claude=self.claude_path)
+                    if browser is None:
+                        raise ValueError("Claude didn't accept that code. Start again.")
+                    if browser != (self.owner() or self.box_identity()):
+                        raise WrongAccount("That's a different Claude account from the one this box uses.")
+                if mode == "both":
+                    try:
+                        self._connect_codex(mode)
+                    finally:
+                        self._clear_codex()
+                return self.sessions.issue(label, mode=mode)
             finally:
                 self._clear_flow()
 
@@ -369,15 +554,18 @@ class Manager:
 
     def sign_box_out(self) -> None:
         """Stop Remote Control and the conversations held open, sign the box out of Claude, and end every browser's session."""
-        self.rc.stop()
-        # Each is a bridge to the Claude app in its own right, and would keep
-        # running on the sign-in it started with.
-        if self.resumed is not None:
-            self.resumed.suspend()
-        claude.logout(claude=self.claude_path)
-        self.forget_box_status()
-        self.sessions.revoke_all()
-        self.shells.close_all()
+        with self.lock:
+            self.sessions.revoke_all()
+            self.shells.close_all()
+            self._clear_flow()
+            self._clear_codex()
+            self.rc.stop()
+            # Each is a bridge to the Claude app in its own right, and would keep
+            # running on the sign-in it started with.
+            if self.resumed is not None:
+                self.resumed.suspend()
+            claude.logout(claude=self.claude_path)
+            self.forget_box_status()
 
     def _clear_flow(self) -> None:
         """Cancel the flow, delete a browser flow's throwaway sign-in, and clear the fields."""
@@ -456,10 +644,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def _session(self) -> str | None:
         """The session token, when the cookie holds a valid one."""
         token = self._cookies().get(SESSION_COOKIE)
-        return token if token and self.manager.sessions.valid(token) else None
+        return token if self.manager.valid_session(token) else None
 
     def _box(self, session: str | None) -> dict:
         """What the page may say about the box: without a session, only whether it's signed in and has an owner."""
+        if self.manager.mode == "codex":
+            return {"loggedIn": self.manager.codex_signed_in(), "owned": self.manager.codex_owner() is not None}
         status = self.manager.box_status()
         if not session:
             return {"loggedIn": bool(status.get("loggedIn")), "owned": self.manager.owner() is not None}
@@ -470,12 +660,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def _login(self, presession: str | None) -> dict:
         """The sign-in in progress, with its link only for the browser that started it."""
-        mine = self.manager.signin_mine(presession)
-        return {"active": self.manager.login is not None, "mine": mine, "url": self.manager.login_url if mine else None}
+        with self.manager.lock:
+            mine = self.manager.signin_mine(presession)
+            return {"active": self.manager.login is not None, "mine": mine,
+                    "url": self.manager.login_url if mine else None}
 
     # -- responses -------------------------------------------------------------
 
-    def _headers(self, status: int, content_type: str, cookies: list[str] = (), length: int | None = None) -> None:
+    def _headers(self, status: int, content_type: str, cookies: list[str] = (), length: int | None = None,
+                 *, headers: tuple[tuple[str, str], ...] = ()) -> None:
         """Send the status line and headers, the security headers included."""
         self.send_response(status)
         for name, value in SECURITY_HEADERS.items():
@@ -485,6 +678,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(length))
         for cookie in cookies:
             self.send_header("Set-Cookie", cookie)
+        for name, value in headers:
+            self.send_header(name, value)
         self.end_headers()
         self._responded = True
 
@@ -497,9 +692,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """Send a plain-text response."""
         self._send(status, body, "text/plain; charset=utf-8")
 
-    def _json(self, status: int, data: dict) -> None:
+    def _json(self, status: int, data: dict, *, headers: tuple[tuple[str, str], ...] = ()) -> None:
         """Send a JSON response."""
-        self._send(status, json.dumps(data).encode(), "application/json")
+        body = json.dumps(data).encode()
+        self._headers(status, "application/json", length=len(body), headers=headers)
+        self.wfile.write(body)
 
     def _wants_fetch(self) -> bool:
         """Whether manager.js sent this: it updates the page itself, so a reload's flash would come later, out of place."""
@@ -550,7 +747,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "csrf": self.manager.sessions.csrf(session) if session else "",
             "presession": presession,
             "box": self._box(session),
-            "rc": self.manager.rc.status() if session else {},
+            "mode": self.manager.mode,
+            "setup_step": "providers" if urllib.parse.urlsplit(self.path).path in ("/setup", "/setup/choose") else "welcome",
+            "rc": self.manager.rc.status() if session and self.manager.enabled("claude") else {},
+            "codex_rc": self.manager.codex_rc.status() if session and self.manager.enabled("codex") else {},
+            "codex_signed_in": self.manager.codex_signed_in() if session and self.manager.enabled("codex") else False,
+            "can_add_codex": (self.manager.mode == "claude" and self.manager.codex_rc is not None
+                              and self.manager.config.can_set_mode()),
+            "codex_login": self.manager.codex_login(presession),
             "login": self._login(presession),
             "ssh": keys.describe_ssh() if session else {},
             "files": files.listing() if session else [],
@@ -589,12 +793,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def _status(self, session: str) -> dict:
         """What manager.js needs to keep the page current without reloading it."""
-        rc = self.manager.rc.status()
+        rc = self.manager.rc.status() if self.manager.enabled("claude") else {}
         symbol, word = STATE_LABELS.get(rc.get("state"), ("?", "Unknown"))
+        codex_rc = self.manager.codex_rc.status() if self.manager.enabled("codex") else {}
+        codex_symbol, codex_word = STATE_LABELS.get(codex_rc.get("state"), ("?", "Unknown"))
         shell = self.manager.shells.get(session_id(session))
         return {
             "box": self._box(session),
             "rc": {**rc, "symbol": symbol, "word": word, "detail": detail_line(rc)},
+            "codex": {**codex_rc, "symbol": codex_symbol, "word": codex_word},
+            "codexSignedIn": self.manager.codex_signed_in() if codex_rc else False,
             "login": {"active": self.manager.login is not None},
             "shell": {"open": shell is not None and shell.running()},
             "conversations": {
@@ -637,6 +845,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """POST: every change."""
         self._guarded(self._post)
 
+    def do_PUT(self) -> None:
+        self._guarded(self._unknown_route)
+
+    def do_DELETE(self) -> None:
+        self._guarded(self._unknown_route)
+
+    def _unknown_route(self, path: str) -> None:
+        self._text(404, b"Not found.")
+
     def _guarded(self, handle) -> None:
         """Run *handle*; an unexpected error gets a 500 and its traceback in the log, never the page."""
         self._responded = False
@@ -644,7 +861,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not self._host_ok():
                 self._text(421, WRONG_HOST)
                 return
-            handle(urllib.parse.urlsplit(self.path).path)
+            path = urllib.parse.urlsplit(self.path).path
+            if path.startswith(api.PREFIX):
+                api.serve(self, path)
+            else:
+                handle(path)
         except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception:
@@ -654,7 +875,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def _get(self, path: str) -> None:
         """Route a GET by exact path."""
-        if path == "/":
+        if path in ("/", "/setup"):
             self._page()
         elif path.startswith("/static/") and path[len("/static/"):] in STATIC:
             name = path[len("/static/"):]
@@ -670,12 +891,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self._json(401, {"error": "Sign in first."})
                 return
             self._json(200, self._status(session))
-        elif path == "/console":
+        elif path in ("/console", "/codex/console"):
             token = self._session()
-            if token:
-                self._stream(self.manager.console, token)
-            else:
+            provider = "claude" if path == "/console" else "codex"
+            if not token:
                 self._json(401, {"error": "Sign in first."})
+            elif not self.manager.enabled(provider):
+                self._text(404, b"Not found.")
+            else:
+                self._stream(self.manager.console if provider == "claude" else self.manager.codex_console, token)
         elif path == "/shell/stream":
             self._shell_stream()
         elif path == "/conversations/console":
@@ -740,7 +964,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 # Before anything is written, so a signed-out browser's open
                 # console gets nothing more (checked at most once a second).
                 if time.monotonic() - checked >= 1:
-                    if not self.manager.sessions.valid(token):
+                    if not self.manager.valid_session(token):
                         return
                     checked = time.monotonic()
                 self.wfile.write(b"data: " + base64.b64encode(chunk) + b"\n\n" if chunk else b": keepalive\n\n")
@@ -769,7 +993,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         form = self._form()
         if form is None:
             return
-        if path in ("/signin/start", "/signin/code", "/signin/cancel"):
+        if path in ("/setup/choose", "/signin/start", "/signin/code", "/signin/cancel",
+                    "/signin/codex/start", "/signin/codex/finish", "/signin/codex/cancel"):
             self._signin(path, form)
             return
         session = self._session()
@@ -784,7 +1009,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def _action(self, path: str, form: dict[str, str], session: str) -> None:
         """A signed-in browser's change, by exact path; keys.Refused says why not."""
         manager = self.manager
-        if path == "/rc/start":
+        if (path.startswith(("/rc/", "/console/")) or path == "/box/signout") and not manager.enabled("claude"):
+            self._text(404, b"Not found.")
+        elif path.startswith("/codex/") and not manager.enabled("codex"):
+            self._text(404, b"Not found.")
+        elif path == "/rc/start":
             manager.rc.start()
             self._redirect("started")
         elif path == "/rc/stop":
@@ -808,10 +1037,45 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if size:
                 manager.rc.resize(*size)
                 self._no_content()
+        elif path == "/codex/start":
+            manager.codex_rc.start()
+            self._redirect("started")
+        elif path == "/codex/stop":
+            manager.codex_rc.stop()
+            self._redirect("stopped")
+        elif path == "/codex/restart":
+            if manager.codex_rc.restart():
+                self._redirect("restarted")
+            else:
+                self._refuse(400, "Codex Remote Control isn't running.")
+        elif path == "/codex/pair":
+            code = manager.codex_rc.pair()
+            if self._session() == session:
+                self._json(200, {"code": code})
+            else:
+                self._json(401, {"error": "Sign in first."})
+        elif path == "/codex/signout":
+            manager.sign_codex_out()
+            self._redirect("codex-signed-out", [_clear(SESSION_COOKIE)])
+        elif path == "/setup/add-codex":
+            if presession := self._presession():
+                try:
+                    manager.start_codex(presession, upgrade=session)
+                except ValueError as refused:
+                    self._page(status=400, error=str(refused))
+                else:
+                    self._redirect()
+            else:
+                self._refuse(400, "Reload the page and try again.")
         elif path == "/shell/open":
             size = self._size(form)
             if size:
                 manager.shells.open(session_id(session), *size)
+                self._no_content()
+        elif path == "/shell/restart":
+            size = self._size(form)
+            if size:
+                manager.shells.open(session_id(session), *size, replace=True)
                 self._no_content()
         elif path == "/shell/input":
             shell = manager.shells.get(session_id(session))
@@ -954,20 +1218,38 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         manager = self.manager
         try:
-            if path == "/signin/start":
+            if path == "/setup/choose":
+                manager.choose_mode(form.get("mode", ""))
+                self._redirect()
+            elif path == "/signin/start":
                 manager.start_signin(owner=presession)
                 self._redirect()
             elif path == "/signin/code":
                 label = self.headers.get("User-Agent", "a browser")[:120]
                 token = manager.finish_signin(form.get("code", ""), label=label, owner=presession)
-                self._redirect("signed-in", [f"{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_MAX_AGE}"])
-            else:
+                self._session_started(token)
+            elif path == "/signin/cancel":
                 manager.cancel_signin(owner=presession)
                 self._redirect()
+            elif path == "/signin/codex/start":
+                manager.start_codex(presession)
+                self._redirect()
+            elif path == "/signin/codex/cancel":
+                manager.cancel_codex(presession)
+                self._redirect()
+            elif path == "/signin/codex/finish":
+                label = self.headers.get("User-Agent", "a browser")[:120]
+                if token := manager.finish_codex(presession, label):
+                    self._session_started(token)
+                else:
+                    self._redirect()
         except WrongAccount as refused:
             self._page(status=403, error=str(refused))
         except ValueError as refused:
             self._page(status=400, error=str(refused))
+
+    def _session_started(self, token: str) -> None:
+        self._redirect("signed-in", [f"{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={SESSION_MAX_AGE}"])
 
 
 class Server(http.server.ThreadingHTTPServer):
