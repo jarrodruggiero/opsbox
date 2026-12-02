@@ -758,7 +758,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "max_file_size_bytes": self.manager.config.max_file_size_bytes,
             "env": keys.env_rows() if session else [],
             "browsers": self._browsers(session) if session else [],
-            "conversations": self._conversations() if session else {"rows": [], "more": 0},
+            "conversations": self._conversations() if session and self.manager.enabled("claude") else {"rows": [], "more": 0},
             "flash": flash,
             "error": error,
         }
@@ -807,7 +807,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 conversation_id: {"state": held["state"],
                                   "symbol": conversation_status(held["state"])[0],
                                   "word": conversation_status(held["state"])[1]}
-                for conversation_id, held in (self.manager.resumed.status() if self.manager.resumed else {}).items()
+                for conversation_id, held in (self.manager.resumed.status() if self.manager.resumed and self.manager.enabled("claude") else {}).items()
             },
         }
 
@@ -902,6 +902,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._shell_stream()
         elif path == "/conversations/console":
             token = self._session()
+            if not self.manager.enabled("claude"):
+                self._text(404, b"Not found.")
+                return
             if not token:
                 self._json(401, {"error": "Sign in first."})
                 return
@@ -1007,7 +1010,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def _action(self, path: str, form: dict[str, str], session: str) -> None:
         """A signed-in browser's change, by exact path; keys.Refused says why not."""
         manager = self.manager
-        if (path.startswith(("/rc/", "/console/")) or path == "/box/signout") and not manager.enabled("claude"):
+        if (path.startswith(("/rc/", "/console/", "/conversations/")) or path == "/box/signout") and not manager.enabled("claude"):
             self._text(404, b"Not found.")
         elif path.startswith("/codex/") and not manager.enabled("codex"):
             self._text(404, b"Not found.")

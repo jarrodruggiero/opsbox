@@ -147,3 +147,24 @@ def test_shell_restart_replaces_only_its_browser_shell(provider_box):
     assert box.manager.shells.get(first_id) is not old_first
     assert box.manager.shells.get(second_id) is old_second
     assert box.rc.calls == ["start"]
+
+
+def test_a_codex_only_box_has_no_conversations(provider_box):
+    """Conversations are Claude's: on a Codex box nothing lists them, and nothing can open one."""
+    box = provider_box
+    folder = box.home / ".claude/projects/-home-opsbox-workspace"
+    folder.mkdir(parents=True)
+    conversation = "0b6f6a3e-1c2d-4e5f-8a9b-0c1d2e3f4a5b"
+    (folder / f"{conversation}.jsonl").write_text(
+        '{"type": "user", "timestamp": "2026-11-20T03:04:05Z", "message": {"role": "user", "content": "hi"}}\n')
+    browser = Browser(box.port)
+    assert choose(browser, "codex").status == 303
+    assert sign_into_codex(browser).status == 303
+    ctx = browser.ctx()
+    assert ctx["conversations"] == {"rows": [], "more": 0}
+    assert 'id="conversations"' not in render.page(ctx)
+    for path in ("/conversations/open", "/conversations/close", "/conversations/input"):
+        assert browser.post(path, {"csrf": browser.csrf(), "id": conversation}).status == 404, path
+    assert box.resumed.opened == []
+    assert browser.get(f"/conversations/console?id={conversation}").status == 404
+    assert json.loads(browser.get("/api/status").body)["conversations"] == {}

@@ -472,7 +472,7 @@ def _signed_in(ctx: dict) -> str:
     claude = _claude(ctx) if mode in ("claude", "both") else ""
     codex_account = _codex_account(ctx) if mode in ("codex", "both") else ""
     return (
-        f'<main>{_notices(ctx)}{signin}{_console(ctx)}{_conversations(ctx)}'
+        f'<main>{_notices(ctx)}{signin}{_console(ctx)}{_conversations(ctx) if ctx.get("mode", "claude") in ("claude", "both") else ""}'
         f'<div class="twoup">{_files(ctx)}{_environment(ctx)}</div>'
         f'<div class="twoup">{_ssh(ctx)}{_browsers(ctx)}</div>{claude}{codex_account}</main>'
         '<dialog id="confirm" aria-labelledby="confirm-text"><p id="confirm-text"></p>'
