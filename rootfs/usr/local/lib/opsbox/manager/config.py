@@ -71,15 +71,20 @@ class Config:
             if not isinstance(token_file, str) or not Path(token_file).expanduser().is_absolute():
                 raise ValueError("The API token file must be an absolute path.")
             self.api_token_file = Path(token_file).expanduser()
-        proxy = os.environ.get("OPSBOX_API_TRUSTED_TLS_PROXY") or api.get("trusted_tls_proxy")
-        self.api_trusted_tls_proxy = None
-        if proxy is not None:
+        # One address or several (an ingress on several nodes connects from each),
+        # comma-separated in the variable. Addresses, never a range: a range
+        # would believe any machine in it that says it came over HTTPS.
+        proxies = os.environ.get("OPSBOX_API_TRUSTED_TLS_PROXY") or api.get("trusted_tls_proxy")
+        if isinstance(proxies, str):
+            proxies = [part.strip() for part in proxies.split(",")]
+        self.api_trusted_tls_proxies: frozenset = frozenset()
+        if proxies is not None:
             try:
-                if not isinstance(proxy, str):
+                if not isinstance(proxies, list) or not proxies or not all(isinstance(p, str) for p in proxies):
                     raise ValueError
-                self.api_trusted_tls_proxy = ipaddress.ip_address(proxy)
+                self.api_trusted_tls_proxies = frozenset(ipaddress.ip_address(p) for p in proxies)
             except ValueError:
-                raise ValueError("The provisioning TLS proxy must be a single IP address.") from None
+                raise ValueError("The provisioning TLS proxy must be an IP address, or a list of them.") from None
         self.environment = data.get("environment", {})
         if not isinstance(self.environment, dict):
             raise ValueError("The opsbox environment must be a mapping of environment variables.")

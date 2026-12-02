@@ -32,6 +32,22 @@ def test_the_owners_yaml_may_set_what_the_page_refuses(tmp_path, monkeypatch):
                                            "HTTPS_PROXY": "http://proxy:3128"}
 
 
+@pytest.mark.parametrize("setting, variable", [
+    ("api:\n  trusted_tls_proxy: 192.0.2.10\n", None),
+    ("api:\n  trusted_tls_proxy: [192.0.2.10, 192.0.2.11]\n", None),
+    ("", "192.0.2.10, 192.0.2.11"),
+])
+def test_the_tls_proxy_is_one_address_or_several(tmp_path, monkeypatch, setting, variable):
+    """An ingress on several nodes connects from each of them."""
+    path = tmp_path / "opsbox.yaml"
+    path.write_text(setting)
+    monkeypatch.setenv("OPSBOX_CONFIG", str(path))
+    if variable:
+        monkeypatch.setenv("OPSBOX_API_TRUSTED_TLS_PROXY", variable)
+    expected = {"192.0.2.10"} | ({"192.0.2.11"} if "11" in setting + (variable or "") else set())
+    assert {str(address) for address in Config(tmp_path).api_trusted_tls_proxies} == expected
+
+
 def test_container_environment_overrides_yaml(tmp_path, monkeypatch):
     path = tmp_path / "opsbox.yaml"
     path.write_text("mode: claude # default\nworkdir: /opt/default\nmanager:\n  port: 8888\n  hosts: [old.example.com]\n")
@@ -65,7 +81,8 @@ def test_file_upload_limit_default_and_overrides(tmp_path, monkeypatch):
     "environment:\n  HOME: /somewhere\n", "environment:\n  RETRIES: 5\n",
     "manager:\n  max_file_size_bytes: 0\n", "manager:\n  max_file_size_bytes: true\n",
     "manager:\n  max_file_size_bytes: 2MiB\n", "manager:\n  max_file_size_bytes: 67108865\n",
-    "api:\n  trusted_tls_proxy: proxy.example.com\n",
+    "api:\n  trusted_tls_proxy: proxy.example.com\n", "api:\n  trusted_tls_proxy: 192.0.2.0/24\n",
+    "api:\n  trusted_tls_proxy: []\n", "api:\n  trusted_tls_proxy: [192.0.2.10, 7]\n",
 ])
 def test_invalid_settings_fail_before_starting_providers(tmp_path, monkeypatch, text):
     path = tmp_path / "opsbox.yaml"
