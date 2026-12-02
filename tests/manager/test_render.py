@@ -320,7 +320,7 @@ def test_a_setting_saved_before_it_was_refused_says_it_is_not_applied() -> None:
                                 {"name": "TZ", "hidden": False, "value": "UTC"}]))
     section = page[page.index('id="environment"'):]
     editor = section[section.index(">EDITOR<"):section.index(">TZ<")]
-    assert '<div class="rowmeta refused">Not applied. Set it elsewhere.</div>' in editor
+    assert '<div class="rowmeta refused"><span aria-hidden="true">!</span> Not applied. Set it elsewhere.</div>' in editor
     assert 'action="/env/remove"' in editor
     assert "Not applied" not in section[section.index(">TZ<"):]
 
@@ -417,6 +417,9 @@ def test_open_conversations_come_first_and_past_ones_wait_behind_a_disclosure() 
     assert f'data-conversation="{HELD}"' in opened and f'data-conversation="{CLOSED}"' not in opened
     assert "<summary>Show past conversations (4)</summary>" in past and f'data-conversation="{CLOSED}"' in past
     assert 'Show all (3 more)' in past
+    # Every listed one open, and more not listed: Show all is still there.
+    page = render.page(ctx(conversations={"rows": [conversation(HELD, "Held", held={"state": "running"})], "more": 5}))
+    assert "<summary>Show past conversations (5)</summary>" in page and "Show all (5 more)" in page
     # After Show all, the past ones are what was asked for: not folded away.
     assert '<details class="past" open>' in render.page(ctx(conversations_all=True))
     # Nothing held: it says so, and the past ones are still there.

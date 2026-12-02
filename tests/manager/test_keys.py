@@ -181,8 +181,8 @@ def test_who_commits_is_not_what_runs(home: pathlib.Path) -> None:
     """Git's identity settings are under GIT_, which is refused, but they run nothing."""
     names = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL")
     for name in names:
-        keys.set_env(name, "Jarrod")
-    assert keys.read_env_file(keys.env_path()) == dict.fromkeys(names, "Jarrod")
+        keys.set_env(name, "A Person")
+    assert keys.read_env_file(keys.env_path()) == dict.fromkeys(names, "A Person")
     assert keys.env_refusal("GIT_CONFIG_GLOBAL") and keys.env_refusal("GIT_AUTHOR_NAME_SUFFIX")
 
 

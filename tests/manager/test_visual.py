@@ -472,6 +472,8 @@ def test_the_conversations_box_switches_tabs_and_folds_away() -> None:
     assert report["onCodex"] == {"codexShown": True, "claudeShown": False, "codexSelected": "true",
                                  "consolePutAway": True, "remoteControlShown": True}
     assert report["afterArrow"] == {"claudeShown": True, "focused": "conversations-tab-claude"}
+    assert report["consoleOpenAgain"] is True
+    assert report["foldedWithConsole"] == {"consolePutAway": True, "tabsHidden": True}
     assert report["folded"] == {"hidden": True, "expanded": "false"}
     assert report["afterReload"] == {"folded": True, "expanded": "false", "codexSelected": "true",
                                      "codexShown": True, "claudeShown": False}

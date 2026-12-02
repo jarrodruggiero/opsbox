@@ -95,6 +95,39 @@ def test_prompts_in_blocks_and_wrappers(tmp_path: pathlib.Path) -> None:
     assert conversation.last_prompt == "and the tests"
 
 
+def test_what_claude_code_writes_as_the_person_is_not_a_prompt(tmp_path: pathlib.Path) -> None:
+    """A compaction's summary is a user message, but not one the person wrote."""
+    projects = tmp_path / "projects"
+    write(projects / "-home" / f"{A}.jsonl", user("fix the alert"),
+          user("This session is being continued from a previous conversation.", isCompactSummary=True))
+    conversation, = Index(projects).refresh()
+    assert (conversation.title, conversation.last_prompt) == ("fix the alert", None)
+
+
+def test_a_paste_keeps_its_words_but_not_its_markers(tmp_path: pathlib.Path) -> None:
+    projects = tmp_path / "projects"
+    write(projects / "-home" / f"{A}.jsonl",
+          user('<pasted_content id="abc123">the error log</pasted_content id="abc123"> what is this'))
+    assert [c.title for c in Index(projects).refresh()] == ["the error log what is this"]
+
+
+def test_a_name_taken_away_is_gone(tmp_path: pathlib.Path) -> None:
+    """Claude Code reads an empty customTitle as the name cleared."""
+    projects = tmp_path / "projects"
+    write(projects / "-home" / f"{A}.jsonl", user("hello"),
+          {"type": "custom-title", "customTitle": "Old"}, {"type": "custom-title", "customTitle": ""})
+    assert [c.title for c in Index(projects).refresh()] == ["hello"]
+
+
+def test_a_message_that_mentions_a_command_is_still_a_prompt(tmp_path: pathlib.Path) -> None:
+    """Only a message that starts as Claude Code records a command is one; a command in the last-prompt line isn't a prompt."""
+    folder = tmp_path / "projects" / "-home"
+    write(folder / f"{A}.jsonl", user("why does <command-name>/x</command-name> show up?"))
+    write(folder / f"{B}.jsonl", command("/model", "opus"), {"type": "last-prompt", "lastPrompt": "/compact"})
+    titles = {c.id: c.title for c in Index(tmp_path / "projects").refresh()}
+    assert titles == {A: "why does <command-name>/x</command-name> show up?", B: "/model opus"}
+
+
 def test_a_wrapper_ends_only_at_its_own_closing_tag(tmp_path: pathlib.Path) -> None:
     """Another wrapper's closing tag inside it isn't its end, and one with no opening is dropped on its own."""
     folder = tmp_path / "projects" / "-home"
@@ -119,9 +152,9 @@ def test_slash_commands_are_not_first_prompts(tmp_path: pathlib.Path) -> None:
     """Neither a recorded command nor one typed in the app titles a conversation, but a path is a prompt."""
     projects = tmp_path / "projects"
     write(projects / "-home" / f"{A}.jsonl", command("/model", "opus"), user("/compact"), user("/rename"),
-          user("/Users/me/notes.md is wrong"), user("/compact keep the plan"))
+          user("/home/opsbox/notes.md is wrong"), user("/compact keep the plan"))
     conversation, = Index(projects).refresh()
-    assert conversation.title == "/Users/me/notes.md is wrong"
+    assert conversation.title == "/home/opsbox/notes.md is wrong"
     # The last prompt is the person's, not a command either.
     assert conversation.last_prompt is None
 

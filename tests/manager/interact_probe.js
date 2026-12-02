@@ -499,6 +499,17 @@
       } },
       { run: function () {
         report.afterArrow = { claudeShown: !byId("conversations-claude").hidden, focused: document.activeElement.id };
+        document.querySelector("#conversations [data-console]").click();
+      }, pause: 400 },
+      // Folded with a conversation's console open: the console goes, and so do the tabs.
+      { run: function () {
+        report.consoleOpenAgain = !byId("conversation-frame").hidden;
+        byId("conversations-toggle").click();
+        report.foldedWithConsole = {
+          consolePutAway: byId("conversation-frame").hidden,
+          tabsHidden: document.querySelector('#conversations [role="tablist"]').hidden
+        };
+        byId("conversations-toggle").click();
         byId("conversations-tab-codex").click();
         byId("conversations-toggle").click();
       } },
