@@ -451,6 +451,7 @@ def _environment(ctx: dict) -> str:
             '<div class="rowmeta">Hidden</div>' if row["hidden"]
             else f'<div class="rowmeta value">{e(row["value"])}</div>'
         )
+        + (f'<div class="rowmeta refused">Not applied. {e(row["refused"])}</div>' if row.get("refused") else "")
         + f'</div><div class="actions">{_form(ctx, "/env/remove", "Remove", css="danger small", fields={"name": row["name"]}, confirm=f"Remove {row["name"]}? The other settings are kept.")}'
         "</div></li>"
         for row in ctx["env"]

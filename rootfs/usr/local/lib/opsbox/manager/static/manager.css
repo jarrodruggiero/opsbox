@@ -208,6 +208,7 @@ main.narrow { max-width: 28rem; padding-top: 12vh; }
 .rowname { font-family: var(--mono); font-size: var(--fs-small); font-weight: 600; overflow-wrap: anywhere; }
 .rowmeta { color: var(--muted); font-size: var(--fs-small); overflow-wrap: anywhere; }
 .rowmeta.value { font-family: var(--mono); }
+.rowmeta.refused { color: var(--warn); }
 .tag {
   margin-left: var(--sp-1);
   padding: 0.05rem 0.45rem;

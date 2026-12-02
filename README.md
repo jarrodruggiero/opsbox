@@ -169,8 +169,12 @@ in the image. The manager page puts things there three ways:
 - **Environment:** settings apply the next time Remote Control or a
   shell starts. Hide a value and it's never sent to a browser again (names that
   look secret, like `GH_TOKEN`, hide themselves, and a hidden one stays hidden
-  until you remove it). Use the container environment for settings that change
-  executable lookup, hooks, proxy behavior, certificate trust or provider sign-in.
+  until you remove it). The page and the provisioning API refuse settings that
+  change what runs or whom tools trust: `PATH`, editors and pagers, proxies,
+  certificates, `GIT_*` apart from the author and committer names, and the
+  like. Set those in the container's environment or `config.yaml`, which only
+  refuse what would take the box's sign-ins away. A setting saved before it was
+  refused is listed as not applied, so you can remove it.
 - **SSH key:** generated on the box, with only its public half shown.
 
 Claude Code stores its sign-in and settings under `~/.claude` and

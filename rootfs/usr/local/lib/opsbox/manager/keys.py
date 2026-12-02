@@ -43,13 +43,28 @@ ENV_REFUSED: dict[str, str] = {
     "CODEX_ACCESS_TOKEN": "Codex Remote Control uses a ChatGPT sign-in.",
     "HOME": "Everything on the box, its sign-in included, lives under it.",
 }
+# Settings the page and the provisioning API refuse, because each can make a
+# tool run something or trust someone it otherwise wouldn't. The box's owner
+# sets these in the container's environment or config.yaml instead, which the
+# API can't write. A list can't be complete: it keeps the API's token from
+# being a shell by one setting, and the docs still call that token an admin's.
 ENV_EXECUTION_NAMES = {
     "PATH", "BASH_ENV", "ENV", "NODE_OPTIONS", "NODE_EXTRA_CA_CERTS", "PROMPT_COMMAND",
     "PYTHONPATH", "PYTHONHOME", "DOCKER_CONFIG", "KUBECONFIG", "KUBECTL_EXTERNAL_DIFF",
     "BASHOPTS", "SHELLOPTS", "EDITOR", "VISUAL", "PAGER", "LESSOPEN",
     "TF_CLI_CONFIG_FILE", "TF_REATTACH_PROVIDERS", "TF_PLUGIN_CACHE_DIR", "TF_DATA_DIR",
+    # Claude Code: a shell, a prefix for every command, a file sourced before each one, a wrapper.
+    "SHELL", "CLAUDE_CODE_SHELL", "CLAUDE_CODE_SHELL_PREFIX", "CLAUDE_ENV_FILE", "CLAUDE_CODE_PROCESS_WRAPPER",
+    # Programs other tools start: editors, pagers, browsers, password prompts.
+    "KUBE_EDITOR", "GH_EDITOR", "GH_PAGER", "GH_BROWSER", "BROWSER", "MANPAGER", "LESSCLOSE",
+    "SSH_ASKPASS", "SUDO_ASKPASS",
+    # Code an interpreter loads first.
+    "PERL5OPT", "PERL5LIB", "PERLLIB", "PERL5DB", "RUBYOPT", "RUBYLIB",
+    "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS",
 }
-ENV_EXECUTION_PREFIXES = ("LD_", "DYLD_", "SSL_CERT_", "ANTHROPIC_", "GIT_", "OPSBOX_", "TF_CLI_ARGS")
+ENV_EXECUTION_PREFIXES = ("LD_", "DYLD_", "SSL_CERT_", "ANTHROPIC_", "GIT_", "OPSBOX_", "TF_CLI_ARGS", "NPM_CONFIG_")
+# Under a refused prefix, but only a name: who commits, not what runs.
+ENV_ALLOWED = {"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"}
 
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
 MAX_ENV_VALUE = 4096
@@ -74,8 +89,10 @@ def env_refusal(name: str) -> str | None:
     if name in ENV_REFUSED:
         return ENV_REFUSED[name]
     upper = name.upper()
+    if upper in ENV_ALLOWED:
+        return None
     if upper in ENV_EXECUTION_NAMES or upper.startswith(ENV_EXECUTION_PREFIXES) or upper.endswith("_PROXY"):
-        return "Set it in the container environment if the box needs it."
+        return "Set it in the container's environment or config.yaml if the box needs it."
     return None
 
 
@@ -235,7 +252,11 @@ def env_rows() -> list[dict]:
     rows = []
     for name in sorted(env):
         hidden = listed is None or name in listed or _looks_secret(name, env[name])
-        rows.append({"name": name, "hidden": hidden, "value": None if hidden else env[name]})
+        row = {"name": name, "hidden": hidden, "value": None if hidden else env[name]}
+        # Saved before it was refused: listed, so it can be removed, but never applied.
+        if reason := env_refusal(name):
+            row["refused"] = reason
+        rows.append(row)
     return rows
 
 
