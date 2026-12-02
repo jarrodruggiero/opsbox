@@ -543,8 +543,16 @@
   var active = names[0];
   var remoteStatus = {};
   var pairing = document.getElementById("pair-result");
+  var pairMessage = document.getElementById("pair-message");
   var shellEnded = false;
   var shellOpening = false;
+
+  function clearPairing() {
+    if (pairing && !pairing.hidden) {
+      pairing.hidden = true;
+      pairMessage.textContent = "";
+    }
+  }
 
   function openShell(replace) {
     if (shellOpening) { return; }
@@ -647,14 +655,20 @@
     document.getElementById("shell-restart").addEventListener("click", function () { openShell(true); });
     if (pairing) {
       var pairButton = document.getElementById("codex-pair");
+      document.getElementById("pair-dismiss").addEventListener("click", function () {
+        clearPairing();
+        (pairButton.disabled ? tabs.codex : pairButton).focus();
+      });
       pairButton.addEventListener("click", function () {
         pairButton.disabled = true;
-        pairing.textContent = "Creating a pairing code…";
         pairing.hidden = false;
+        pairMessage.textContent = "Creating a pairing code…";
         post("/codex/pair", {}).then(function (response) { return response.json(); }).then(function (reply) {
-          pairing.textContent = reply.code ? "Enter " + reply.code + " in the ChatGPT app to pair this box." : reply.error;
+          if (!pairing.hidden) {
+            pairMessage.textContent = reply.code ? "Enter " + reply.code + " in the ChatGPT app to pair this box." : reply.error;
+          }
         }).catch(function () {
-          pairing.textContent = "Couldn't create a pairing code.";
+          if (!pairing.hidden) { pairMessage.textContent = "Couldn't create a pairing code."; }
         }).finally(function () { pairButton.disabled = false; });
       });
     }
@@ -760,14 +774,15 @@
     var badge = document.getElementById("rc-status");
     var detail = document.getElementById("rc-detail");
     var state = remoteStatus[active];
-    badge.hidden = detail.hidden = active === "shell";
+    badge.hidden = active === "shell";
+    detail.hidden = active !== "rc";
     if (state) {
       badge.className = "status state-" + state.state;
       badge.querySelector(".symbol").textContent = state.symbol;
       badge.querySelector(".word").textContent = state.word;
-      detail.textContent = state.detail || "";
+      if (active === "rc") { detail.textContent = state.detail || ""; }
     }
-    if (pairing && active !== "codex") { pairing.hidden = true; }
+    if (active !== "codex") { clearPairing(); }
     var question = document.getElementById("rc-question");
     if (question) {
       if (remoteStatus.rc) {
@@ -793,7 +808,7 @@
         control.hidden = !control.dataset.show.split(" ").includes(remoteStatus[name].state);
       });
     });
-    if (pairing && status.codex.state !== "running") { pairing.hidden = true; pairing.textContent = ""; }
+    if (status.codex && status.codex.state !== "running") { clearPairing(); }
     showStatus();
     reconnect(status);
     // Only a status that lists them can say one changed: reloading on a status

@@ -196,11 +196,9 @@ def _codex_signin(ctx: dict) -> str:
     login = ctx.get("codex_login", {})
     form_ctx = {"csrf": ctx["presession"]}
     heading = "h2" if ctx["session"] else "h1"
-    parts = [
-        f'<section class="panel signin"><{heading}>Sign in to Codex</{heading}>',
-        '<p class="sub">Before your first sign-in, open Settings → Security in ChatGPT and enable device code sign-in. '
-        'The setting may list Codex, Excel, PowerPoint, and Word together.</p>',
-    ]
+    parts = [f'<section class="panel signin"><{heading}>Sign in to Codex</{heading}>']
+    if login.get("first_setup"):
+        parts.append('<p class="sub">In ChatGPT under Settings → Security, turn on device code sign-in for Codex.</p>')
     if prompt := login.get("prompt"):
         url, code = prompt
         # The server validates the destination before creating the prompt.
@@ -238,9 +236,9 @@ def _console(ctx: dict) -> str:
     mode = ctx.get("mode", "claude")
     providers = []
     if mode in ("claude", "both"):
-        providers.append(("rc", "Claude Code Remote Control", ctx["rc"]))
+        providers.append(("rc", "Claude Code", ctx["rc"]))
     if mode in ("codex", "both"):
-        providers.append(("codex", "Codex Remote Control", ctx["codex_rc"]))
+        providers.append(("codex", "Codex", ctx["codex_rc"]))
     panels = [*providers, ("shell", "Shell", {})]
     tabs, actions, panes = [], [], []
     for index, (name, label, data) in enumerate(panels):
@@ -260,9 +258,11 @@ def _console(ctx: dict) -> str:
         actions.append(f'<div class="actions" id="{name}-actions" data-actions="{name}"{hidden}>{controls}</div>')
     question = _question(ctx) if mode in ("claude", "both") else ""
     first, _, data = panels[0]
-    detail = detail_line(data) if first == "rc" else data.get("detail", "")
+    detail = detail_line(data) if first == "rc" else ""
     pairing = (
-        '<div class="callout" id="pair-result" role="status" hidden></div>' if mode in ("codex", "both") else ""
+        '<div class="callout" id="pair-result" hidden><p id="pair-message" role="status"></p>'
+        '<button type="button" class="secondary small" id="pair-dismiss">Dismiss</button></div>'
+        if mode in ("codex", "both") else ""
     )
     return (
         '<section class="panel" id="console"><div class="panelhead"><div class="headgroup"><h2>Console</h2>'
