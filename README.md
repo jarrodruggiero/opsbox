@@ -203,7 +203,10 @@ Send `Authorization: Bearer <token>` on each request. The API works before
 interactive setup, so automation can prepare a fresh box. It uses the
 manager's host allowlist and accepts direct requests from loopback. For network
 access, put HTTPS in front of opsbox and set `api.trusted_tls_proxy` or
-`OPSBOX_API_TRUSTED_TLS_PROXY` to the proxy's IP as seen by opsbox. Configure the
+`OPSBOX_API_TRUSTED_TLS_PROXY` to the proxy's IP as seen by opsbox. An ingress
+that runs on several nodes connects from each, so list each node's address
+(comma-separated in the variable). Addresses only, not a range: anything in a
+range could claim it came over HTTPS. Configure the
 proxy to overwrite `X-Forwarded-Proto` with `https` for requests served over TLS
 and keep the plain HTTP backend private.
 
