@@ -315,6 +315,16 @@ def test_file_sizes(size: int, text: str) -> None:
     assert render.size_text(size) == text
 
 
+def test_a_setting_saved_before_it_was_refused_says_it_is_not_applied() -> None:
+    page = render.page(ctx(env=[{"name": "EDITOR", "hidden": False, "value": "vim", "refused": "Set it elsewhere."},
+                                {"name": "TZ", "hidden": False, "value": "UTC"}]))
+    section = page[page.index('id="environment"'):]
+    editor = section[section.index(">EDITOR<"):section.index(">TZ<")]
+    assert '<div class="rowmeta refused">Not applied. Set it elsewhere.</div>' in editor
+    assert 'action="/env/remove"' in editor
+    assert "Not applied" not in section[section.index(">TZ<"):]
+
+
 def test_every_value_is_escaped() -> None:
     """Text and attributes alike: a path, a name, a value or a label can't become markup."""
     bad = '"><script>x</script>'
@@ -324,7 +334,7 @@ def test_every_value_is_escaped() -> None:
         rc={**ctx()["rc"], "state": "asking", "question": bad},
         ssh={"set": True, "public": bad, "fingerprint": bad},
         files=[{"path": bad, "size": 1, "uploaded": 1}],
-        env=[{"name": bad, "hidden": False, "value": bad}],
+        env=[{"name": bad, "hidden": False, "value": bad, "refused": bad}],
         browsers=[{"id": bad, "label": bad, "created": 1, "expires": 1, "current": False}],
         mode="both", codex_rc={"state": "running"}, codex_signed_in=True,
         conversations={"rows": [{"id": bad, "title": bad, "last_prompt": bad, "folder": bad, "last_active": 1,

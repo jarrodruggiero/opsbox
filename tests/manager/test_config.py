@@ -23,6 +23,15 @@ def test_wizard_persists_mode_without_losing_settings_or_comments(tmp_path, monk
     assert path.stat().st_mode & 0o777 == 0o600
 
 
+def test_the_owners_yaml_may_set_what_the_page_refuses(tmp_path, monkeypatch):
+    """A box upgraded with EDITOR or PATH in its config.yaml still starts: the API can't write that file."""
+    path = tmp_path / "opsbox.yaml"
+    path.write_text('environment:\n  EDITOR: "vim"\n  PATH: "/opt/tools/bin:/usr/bin"\n  HTTPS_PROXY: "http://proxy:3128"\n')
+    monkeypatch.setenv("OPSBOX_CONFIG", str(path))
+    assert Config(tmp_path).environment == {"EDITOR": "vim", "PATH": "/opt/tools/bin:/usr/bin",
+                                           "HTTPS_PROXY": "http://proxy:3128"}
+
+
 def test_container_environment_overrides_yaml(tmp_path, monkeypatch):
     path = tmp_path / "opsbox.yaml"
     path.write_text("mode: claude # default\nworkdir: /opt/default\nmanager:\n  port: 8888\n  hosts: [old.example.com]\n")

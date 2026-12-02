@@ -9,7 +9,7 @@ from pathlib import Path
 import yaml
 
 from .files import DEFAULT_MAX_FILE_SIZE, MAX_FILE_SIZE
-from .keys import ENV_NAME, UNSAFE_IN_VALUE, env_path, env_refusal, read_env_file
+from .keys import ENV_NAME, ENV_REFUSED, UNSAFE_IN_VALUE, env_path, read_env_file
 from .sessions import _write_private
 
 MODES = ("claude", "codex", "both")
@@ -83,8 +83,12 @@ class Config:
         self.environment = data.get("environment", {})
         if not isinstance(self.environment, dict):
             raise ValueError("The opsbox environment must be a mapping of environment variables.")
+        # Only what would take the box's sign-ins away is refused here, as it was
+        # before the provisioning API. This file is the owner's, like the
+        # container's environment: the API can't write it, and a box that
+        # upgraded with EDITOR or GIT_AUTHOR_NAME in it must still start.
         for name, value in self.environment.items():
-            if (not isinstance(name, str) or not ENV_NAME.fullmatch(name) or env_refusal(name)
+            if (not isinstance(name, str) or not ENV_NAME.fullmatch(name) or name in ENV_REFUSED
                     or not isinstance(value, str) or UNSAFE_IN_VALUE.search(value)):
                 raise ValueError("Use valid environment variable names and quote each value in the opsbox config.")
 
