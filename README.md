@@ -176,10 +176,22 @@ reach a Docker socket is root on the machine the engine runs on.
 
 ## Versions
 
-Releases are automatic. Every merge to `main` that changes the image produces
-one (merges that land while one is building share the next), and so does the
-weekly build when a floating tool or a Debian package has moved. The version
-says how much changed:
+**`:dev`** is main. Every merge builds it, and so does a weekly run, because gh,
+Claude Code, Helm and the Debian packages install their newest version at build
+time. Each build is also tagged `:sha-<commit>`, which never moves. Neither is a
+release: point a box at `:dev` to try what's merged.
+
+**Releases are cut by hand**, by pushing a tag on main:
+
+    git tag v1.4.0 && git push origin v1.4.0
+
+Publishing a release in GitHub's UI pushes the tag too, and keeps the notes you
+write. The release is built fresh from the tag, tested on both architectures,
+and published as `X.Y.Z`, `X.Y`, `X` and `latest`. Releases only move forward:
+a tag that isn't the newest, or isn't on main, is refused.
+
+Each `:dev` run's summary says what a release now would contain, and the
+number the rules would give it:
 
 - **Major:** a big refactor of the image, chosen by raising the number in
   [`MAJOR_VERSION`](MAJOR_VERSION).
@@ -191,9 +203,8 @@ says how much changed:
 A tool's major version is its first number, except for 0.x versions, where it
 is the second, and calendar versions such as mise's `2026.10.25`, where it
 never counts. [`scripts/next-version.py`](scripts/next-version.py) applies
-these rules, and its tests pin them.
-
-Each release `vX.Y.Z` is published as `X.Y.Z`, `X.Y`, `X` and `latest`:
+these rules, and its tests pin them. The release workflow warns when a tag says
+less changed than they do.
 
 - **`X`** gets every release until a big refactor raises the major version. That
   includes tool majors (minor releases), which can break a script.
@@ -207,27 +218,23 @@ so a pin on `X.Y` or `X.Y.Z` stops getting them when the next release lands.
 To check that an image was built by this repository's release workflow:
 
     gh attestation verify oci://ghcr.io/jarrodruggiero/opsbox:1 -R jarrodruggiero/opsbox \
-      --signer-workflow jarrodruggiero/opsbox/.github/workflows/release.yml \
-      --source-ref refs/heads/main
+      --signer-workflow jarrodruggiero/opsbox/.github/workflows/release.yml
 
-Without the last two flags, an attestation made by any workflow on any branch
-of the repository would pass.
+Without `--signer-workflow`, an attestation made by any workflow in the
+repository would pass.
 
 ### When a release is bad
 
 1. Pin the last good `X.Y.Z` in your compose file.
 2. Maintainers: point `X`, `X.Y` and `latest` back at it with `docker buildx
-   imagetools create`, and disable the Release workflow (`gh workflow disable
-   Release`) until a fix is merged. Otherwise the next run, or the weekly one,
-   rebuilds with the same newest packages and moves them forward again.
-3. If a release stopped after tagging the image but before the GitHub release
-   exists, nothing is stuck. That version keeps its image with no release, and
-   the next run takes the next number.
+   imagetools create`, then release the fix under the next number.
+3. If a release failed before tagging the image, run it again for the same tag:
+   `gh workflow run release.yml -f tag=vX.Y.Z`. If it failed after, the image is
+   out and only the GitHub release is missing: `gh release create vX.Y.Z
+   --verify-tag`. Running it again would be refused, because `X.Y.Z` exists.
 4. Never delete a published image version or its git tag. A missing image
-   stops every later release, because each one compares itself with the last.
-   A deleted tag makes the next release compare itself with the tag before it,
-   and an image deleted when it has no tag hands its number to the next release,
-   under different contents.
+   stops every later release's notes, because each one compares itself with the
+   last.
 
 ## Changing it
 
@@ -239,9 +246,8 @@ of the repository would pass.
 - **To test the scripts:** `python3 -m pytest tests`.
 - **To test a built image:** `docker build -t opsbox:dev .`, then
   `OPSBOX_IMAGE=opsbox:dev python3 -m pytest tests/test_image.py`.
-- **To try a pull request on a real box:** add the `dev-image` label. Each push
-  then publishes `ghcr.io/jarrodruggiero/opsbox:pr-<number>` (amd64, after the
-  image tests pass). Point the box at it, and back at `:1` once it's merged.
+- **To try what's merged on a real box:** point it at `:dev`, then back at a
+  version once that's released.
 - **Keep `main` active.** GitHub turns off scheduled workflows in a public
   repository after 60 days without activity, and the weekly release is the only
   way gh, Claude Code, Helm and Debian fixes arrive. It emails first; turn the

@@ -1,7 +1,7 @@
 """Run scripts/plan-release.sh against a throwaway git repository, with fake docker and gh.
 
 This tests the shell glue that gathers inputs for scripts/next-version.py,
-using fake docker and gh and a throwaway git repository so the developer's
+using a fake docker and a throwaway git repository so the developer's
 real environment cannot change the results.
 """
 from __future__ import annotations
@@ -67,25 +67,6 @@ def env(tmp_path, monkeypatch):
         "fi\n"
     )
     fake_docker.chmod(0o755)
-
-    # A fake gh that answers one question: where main is on GitHub.
-    fake_gh = bin_dir / "gh"
-    fake_gh.write_text(
-        "#!/usr/bin/env bash\n"
-        'if [[ "$*" != "api repos/{owner}/{repo}/git/ref/heads/main --jq .object.sha" ]]; then\n'
-        '    echo "unsupported gh call: $*" >&2\n'
-        "    exit 64\n"
-        "fi\n"
-        'if [[ -f "$FAKE_MAIN" ]]; then\n'
-        '    cat "$FAKE_MAIN"\n'
-        "else\n"
-        """    echo '{"message":"Not Found","status":"404"}'\n"""
-        '    echo "gh: Not Found (HTTP 404)" >&2\n'
-        "    exit 1\n"
-        "fi\n"
-    )
-    fake_gh.chmod(0o755)
-    monkeypatch.setenv("FAKE_MAIN", str(tmp_path / "main-on-github"))
 
     # Set PATH so our fakes come first.
     monkeypatch.setenv(
@@ -157,13 +138,6 @@ def env(tmp_path, monkeypatch):
                  "-c", "commit.gpgsign=false", "tag", name],
                 cwd=self.repo, check=True
             )
-
-        def main_on_github(self, answer: str | None = None) -> None:
-            """Make gh report this as main's commit; HEAD when none is given."""
-            if answer is None:
-                answer = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.repo, check=True,
-                                        capture_output=True, text=True).stdout.strip()
-            (self.repo.parent / "main-on-github").write_text(answer + "\n")
 
         def run(self, *args: str) -> subprocess.CompletedProcess[str]:
             """Run plan-release.sh with the given args."""
@@ -381,38 +355,8 @@ def test_no_release_due_never_asks_the_registry(env: Helpers) -> None:
     assert result.stdout == ""
 
 
-def test_only_if_newest_releases_the_newest_commit(env: Helpers) -> None:
-    """HEAD is where main is on GitHub, so the release goes ahead."""
-    env.tag("v1.0.0")
-    env.commit("rootfs/usr/local/bin/opsbox-entrypoint", "#!/bin/sh\n# updated\n")
-    env.main_on_github()
-    env.image("cand", MANIFEST)
-    env.image("reg/opsbox:1.0.0", MANIFEST)
-    result = env.run("--only-if-newest", "cand", "reg/opsbox")
-    assert result.returncode == 0, result.stderr
-    assert result.stdout == "v1.0.1\n"
-
-
-def test_only_if_newest_releases_nothing_once_main_has_moved_on(env: Helpers) -> None:
-    """A merge while a run builds leaves that run with nothing to do.
-
-    GitHub refuses GITHUB_TOKEN a release at a commit whose workflow files
-    differ from main's, which a run found out only after tagging the image. The
-    next run on main releases both.
-    """
-    env.tag("v1.0.0")
-    env.commit("rootfs/usr/local/bin/opsbox-entrypoint", "#!/bin/sh\n# updated\n")
-    env.main_on_github("abcdef0" + "1" * 33)
-    env.image("cand", MANIFEST)
-    env.image("reg/opsbox:1.0.0", MANIFEST)
-    result = env.run("--only-if-newest", "cand", "reg/opsbox")
-    assert result.returncode == 0, result.stderr
-    assert result.stdout == ""
-    assert "main has moved on to abcdef0" in result.stderr
-
-
-def test_without_only_if_newest_a_pull_request_still_gets_its_preview(env: Helpers) -> None:
-    """CI's preview runs on a pull request, which is never main's newest commit."""
+def test_a_pull_request_gets_its_preview(env: Helpers) -> None:
+    """CI's preview runs on a pull request, a commit no release descends from yet."""
     env.tag("v1.0.0")
     env.commit("rootfs/usr/local/bin/opsbox-entrypoint", "#!/bin/sh\n# a pull request\n")
     env.image("cand", MANIFEST)
@@ -420,31 +364,6 @@ def test_without_only_if_newest_a_pull_request_still_gets_its_preview(env: Helpe
     result = env.run("cand", "reg/opsbox")
     assert result.returncode == 0, result.stderr
     assert result.stdout == "v1.0.1\n"
-
-
-def test_only_if_newest_needs_an_answer_from_github(env: Helpers) -> None:
-    """No answer isn't "newest": it stops before anything is tagged."""
-    env.tag("v1.0.0")
-    env.commit("rootfs/usr/local/bin/opsbox-entrypoint", "#!/bin/sh\n# updated\n")
-    env.image("cand", MANIFEST)
-    env.image("reg/opsbox:1.0.0", MANIFEST)
-    result = env.run("--only-if-newest", "cand", "reg/opsbox")
-    assert result.returncode == 1
-    assert "cannot read main from GitHub" in result.stderr
-    assert result.stdout == ""
-
-
-def test_only_if_newest_needs_a_commit_in_the_answer(env: Helpers) -> None:
-    """An answer that isn't a commit would read as "moved on", green, for good."""
-    env.tag("v1.0.0")
-    env.commit("rootfs/usr/local/bin/opsbox-entrypoint", "#!/bin/sh\n# updated\n")
-    env.main_on_github("null")
-    env.image("cand", MANIFEST)
-    env.image("reg/opsbox:1.0.0", MANIFEST)
-    result = env.run("--only-if-newest", "cand", "reg/opsbox")
-    assert result.returncode == 1
-    assert "GitHub gave no commit for main" in result.stderr
-    assert result.stdout == ""
 
 
 def test_an_error_from_the_rules_is_not_no_release_due(env: Helpers) -> None:
@@ -463,3 +382,46 @@ def test_wrong_arguments(env: Helpers) -> None:
     result = env.run("only-one")
     assert result.returncode == 2
     assert "Usage:" in result.stderr
+
+
+def test_for_compares_with_the_release_before_the_tag(env: Helpers) -> None:
+    """Releasing v1.0.1: compared with v1.0.0, not with v1.0.1 itself, which has no image yet."""
+    env.tag("v1.0.0")
+    env.commit("rootfs/usr/local/bin/opsbox-entrypoint", "#!/bin/sh\n# updated\n")
+    env.tag("v1.0.1")
+    env.image("cand", MANIFEST)
+    env.image("reg/opsbox:1.0.0", MANIFEST)
+    notes = env.repo.parent / "notes.md"
+    result = env.run("--for", "v1.0.1", "--notes", str(notes), "cand", "reg/opsbox")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "v1.0.1\n"
+    assert notes.read_text().startswith("Patch: build files changed.")
+
+
+def test_for_says_what_the_rules_choose_without_skipping_taken_numbers(env: Helpers) -> None:
+    """The tag's number is chosen already: a version with an image isn't stepped over."""
+    env.tag("v1.0.0")
+    env.commit("rootfs/usr/local/bin/opsbox-entrypoint", "#!/bin/sh\n# updated\n")
+    env.tag("v1.0.1")
+    env.image("cand", MANIFEST)
+    env.image("reg/opsbox:1.0.0", MANIFEST)
+    env.image("reg/opsbox:1.0.1", MANIFEST)
+    result = env.run("--for", "v1.0.1", "cand", "reg/opsbox")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "v1.0.1\n"
+
+
+def test_for_the_first_release(env: Helpers) -> None:
+    """No release before the tag: everything is new."""
+    env.tag("v1.0.0")
+    env.image("cand", MANIFEST)
+    result = env.run("--for", "v1.0.0", "cand", "reg/opsbox")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "v1.0.0\n"
+
+
+@pytest.mark.parametrize("value", ["1.2.3", "v1.2", "v1.2.3-rc1", ""])
+def test_for_takes_only_a_release_version(env: Helpers, value: str) -> None:
+    result = env.run("--for", value, "cand", "reg/opsbox")
+    assert result.returncode == 1
+    assert "--for takes a version like v1.2.3" in result.stderr

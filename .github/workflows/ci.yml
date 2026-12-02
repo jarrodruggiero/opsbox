@@ -111,9 +111,9 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # What merging this pull request would release, worked out the way the
-      # release does it. Information only: it fails when the last release's
-      # image can't be read, and must never block a merge.
+      # What a release after merging this would be, worked out as dev.yml's
+      # summary does. Information only: it fails when the last release's image
+      # can't be read, and must never block a merge.
       - name: Release preview
         if: matrix.arch == 'amd64'
         continue-on-error: true
@@ -121,7 +121,7 @@ jobs:
           notes="$RUNNER_TEMP/notes.md"
           version=$(scripts/plan-release.sh --notes "$notes" opsbox:ci "ghcr.io/${GITHUB_REPOSITORY,,}")
           {
-            echo "## Merging this releases ${version:-nothing}"
+            echo "## A release after merging this would be ${version:-no different from the last}"
             echo
             if [ -n "$version" ]; then cat "$notes"; fi
           } >> "$GITHUB_STEP_SUMMARY"
