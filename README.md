@@ -82,9 +82,9 @@ remembers that, and the tab, in this browser.
   conversation already running, under Remote Control or in a shell, isn't
   opened twice.
 - **Claude Code titles:** a conversation's title is the name you gave it
-  (`/rename`, or a rename in claude.ai), then Claude's own title, then your first
-  prompt. Conversations the app started have no title from Claude on the box,
-  because the app keeps its titles on Anthropic's servers, so they show your
+  (`/rename`, or a rename in claude.ai, which Claude Code copies to the box),
+  then Claude's own title, then your first prompt. The app's automatic titles
+  stay on Anthropic's servers, so a conversation the app started shows your
   first prompt. Your last prompt is the line underneath.
 - **Codex:** lists Codex's conversations while Codex Remote Control is running,
   from its daemon. Open ones are those the daemon has loaded. Archive moves a

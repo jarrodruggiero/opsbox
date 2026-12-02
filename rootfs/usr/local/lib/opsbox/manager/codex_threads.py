@@ -54,6 +54,10 @@ MAX_HEAD = 16 * 1024
 MAX_FOLDER = 4096
 LATEST = 253402300799
 
+# Where a thread came from, for every kind but subagents'. Left out, Codex lists
+# only "interactive" ones, without `codex exec`'s.
+SOURCE_KINDS = ["cli", "vscode", "exec", "appServer"]
+
 # The thread states the page knows. "notLoaded" is a thread at rest on disk.
 STATES = ("notLoaded", "idle", "active", "systemError")
 
@@ -262,7 +266,8 @@ class Threads:
             try:
                 connection = self._connect()
                 try:
-                    result = connection.call("thread/list", {"limit": LIST_LIMIT, "sortKey": "updated_at"})
+                    result = connection.call("thread/list", {"limit": LIST_LIMIT, "sortKey": "updated_at",
+                                                             "sourceKinds": SOURCE_KINDS})
                 finally:
                     connection.close()
                 data = result.get("data")
@@ -273,7 +278,9 @@ class Threads:
                     threads.sort(key=lambda t: (-t.last_active, t.id))
             except (Unavailable, OSError, ValueError, RecursionError, OverflowError, Refused):
                 threads = None
-            self._cached = (now, threads)
+            # A failure is reused only when it was slow: a daemon not running yet
+            # fails at once, and Start should show its conversations on the next load.
+            self._cached = (now, threads) if threads is not None or time.monotonic() - now >= TIMEOUT / 2 else None
             # Only what this listing said can be archived: not an id from a daemon since replaced.
             self._listed = {thread.id for thread in threads} if threads is not None else set()
             return threads

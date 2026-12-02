@@ -61,8 +61,11 @@ def test_only_the_newest_are_shown_until_asked_for_all(box) -> None:
     listed = browser.ctx()["conversations"]
     assert (len(listed["rows"]), listed["more"]) == (web.CONVERSATIONS_SHOWN, 3)
     assert listed["rows"][0]["id"].endswith(f"{web.CONVERSATIONS_SHOWN + 2:012x}"), "newest first"
-    every = json.loads(browser.get("/?conversations=all").body.decode()[len("<html>"):-len("</html>")])["conversations"]
+    assert browser.ctx()["conversations_all"] is False
+    page = json.loads(browser.get("/?conversations=all").body.decode()[len("<html>"):-len("</html>")])
+    every = page["conversations"]
     assert (len(every["rows"]), every["more"]) == (web.CONVERSATIONS_SHOWN + 3, 0)
+    assert page["conversations_all"] is True
 
 
 def test_open_takes_only_a_conversation_on_this_box(box) -> None:

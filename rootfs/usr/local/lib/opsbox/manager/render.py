@@ -362,7 +362,7 @@ def _conversation_lists(listed: dict, row, is_open, ctx: dict, *, none_open: str
     if not open_rows and not past_rows:
         return '<p class="empty">No conversations yet.</p>'
     listing = f'<ul class="rows">{open_rows}</ul>' if open_rows else f'<p class="empty">{none_open}</p>'
-    if not past_rows:
+    if not past_rows and not listed["more"]:
         return listing
     more = (
         f'<p class="more"><a href="/?conversations=all#conversations">Show all ({listed["more"]} more)</a></p>'
@@ -370,7 +370,8 @@ def _conversation_lists(listed: dict, row, is_open, ctx: dict, *, none_open: str
     )
     return (
         f'{listing}<details class="past"{" open" if ctx.get("conversations_all") else ""}><summary>Show past conversations ({len(past_rows) + listed["more"]})</summary>'
-        f'<ul class="rows">{"".join(row(ctx, r) for r in past_rows)}</ul>{more}</details>'
+        + (f'<ul class="rows">{"".join(row(ctx, r) for r in past_rows)}</ul>' if past_rows else "")
+        + f'{more}</details>'
     )
 
 
@@ -453,7 +454,8 @@ def _environment(ctx: dict) -> str:
             '<div class="rowmeta">Hidden</div>' if row["hidden"]
             else f'<div class="rowmeta value">{e(row["value"])}</div>'
         )
-        + (f'<div class="rowmeta refused">Not applied. {e(row["refused"])}</div>' if row.get("refused") else "")
+        + (f'<div class="rowmeta refused"><span aria-hidden="true">!</span> Not applied. {e(row["refused"])}</div>'
+           if row.get("refused") else "")
         + f'</div><div class="actions">{_form(ctx, "/env/remove", "Remove", css="danger small", fields={"name": row["name"]}, confirm=f"Remove {row["name"]}? The other settings are kept.")}'
         "</div></li>"
         for row in ctx["env"]

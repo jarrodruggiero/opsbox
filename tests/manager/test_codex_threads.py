@@ -50,6 +50,8 @@ def test_lists_threads_newest_first_with_names_then_previews(home, daemon) -> No
     initialize, initialized, listing = daemon.requests
     assert initialize["method"] == "initialize" and initialized == {"method": "initialized"}
     assert listing["method"] == "thread/list" and listing["params"]["limit"] == codex_threads.LIST_LIMIT
+    # Every kind of conversation but subagents': left out, `codex exec`'s wouldn't be listed.
+    assert listing["params"]["sourceKinds"] == ["cli", "vscode", "exec", "appServer"]
     # A client masks every frame it sends, or a real server drops the connection.
     assert daemon.unmasked == 0
 
@@ -178,3 +180,14 @@ def test_a_failed_listing_forgets_what_could_be_archived(home, daemon) -> None:
     daemon.error_for = set()
     with pytest.raises(Refused, match="isn't on this box"):
         threads.archive(A)
+
+
+def test_a_daemon_not_running_yet_is_asked_again_on_the_next_load(home) -> None:
+    """Failing at once costs nothing, so it isn't kept: after Start, the next load lists the conversations."""
+    threads = Threads(home)
+    assert threads.list() is None
+    fake = FakeDaemon(home, [thread(A, name="one")])
+    try:
+        assert [t.id for t in threads.list()] == [A]
+    finally:
+        fake.stop()

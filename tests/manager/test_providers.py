@@ -399,6 +399,30 @@ def test_codex_conversations_are_listed_and_archived_from_the_page(provider_box)
         daemon.stop()
 
 
+def test_only_the_newest_codex_conversations_are_shown_until_asked_for_all(provider_box):
+    """As for Claude's: CONVERSATIONS_SHOWN at first, and an open one however old."""
+    box = provider_box
+    browser = Browser(box.port)
+    assert choose(browser, "codex").status == 303
+    assert sign_into_codex(browser).status == 303
+    count = web.CONVERSATIONS_SHOWN + 3
+    ids = [f"01a23725-8241-7223-a1c4-{n:012x}" for n in range(count)]
+    # The oldest is the open one.
+    daemon = FakeDaemon(box.manager.codex_home, [
+        codex_thread(thread_id, name=f"n{n}", updated=1000 + n, state="idle" if n == 0 else "notLoaded")
+        for n, thread_id in enumerate(ids)
+    ])
+    try:
+        box.manager.codex_threads = codex_threads.Threads(box.manager.codex_home)
+        listed = browser.ctx()["codex_conversations"]
+        assert (len(listed["rows"]), listed["more"]) == (web.CONVERSATIONS_SHOWN + 1, 2)
+        assert listed["rows"][0]["id"] == ids[-1] and listed["rows"][-1]["id"] == ids[0]
+        every = json.loads(browser.get("/?conversations=all").body.decode()[len("<html>"):-len("</html>")])
+        assert (len(every["codex_conversations"]["rows"]), every["codex_conversations"]["more"]) == (count, 0)
+    finally:
+        daemon.stop()
+
+
 def test_a_codex_only_box_lists_only_codex_conversations(provider_box):
     """Claude's conversations: on a Codex box nothing lists them, and nothing can open one. Codex's are listed instead."""
     box = provider_box

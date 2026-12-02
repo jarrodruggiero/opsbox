@@ -8,8 +8,9 @@ skipped rather than trusted.
 
 Transcripts grow to megabytes and the page asks every few seconds, so the
 index remembers how far it read each file and reads only what was added.
-Nothing here writes a transcript, and nothing leaves this module but a
-conversation's title, folders and time: the page never shows what was said.
+Nothing here writes a transcript. What leaves this module is a conversation's
+title, its folders, its time and the person's last prompt, each cut to one
+short line: never what Claude said, and never a whole prompt.
 """
 from __future__ import annotations
 
@@ -86,6 +87,9 @@ _ADDED = ("ide_opened_file", "ide_selection", "system-reminder", "local-command-
 # a prompt can be a paste with thousands of tags never closed, and that pattern
 # took seconds for each.
 _ADDED_TAG = re.compile(r"<(/?)(" + "|".join(_ADDED) + r")>")
+# The app's markers around a paste. What's between them is the person's, so
+# only the markers go. Their attribute is short; the bound keeps this linear.
+_PASTE_MARKER = re.compile(r"</?pasted_content\b[^<>]{0,200}>")
 # A slash command typed as plain text, as the app sends one: "/model", not "/Users/me".
 _TYPED_COMMAND = re.compile(r"/[a-z][a-z0-9:_-]*(?:\s|$)")
 
@@ -140,10 +144,12 @@ def _prompt(content: object) -> tuple[str, bool] | None:
     else:
         return None
     text = text[:PROMPT_SCAN]
-    if (name := _between(text, "<command-name>", "</command-name>")) is not None:
+    # Only a message that is a command, not one that mentions the tag.
+    if (text.lstrip().startswith(("<command-name>", "<command-message>"))
+            and (name := _between(text, "<command-name>", "</command-name>")) is not None):
         command = short_title(f"{name} {_between(text, '<command-args>', '</command-args>') or ''}")
         return (command, True) if command else None
-    text = short_title(_without_added(text))
+    text = short_title(_PASTE_MARKER.sub("", _without_added(text)))
     # Claude Code's own notes, written as if the person had typed them.
     if not text or text.startswith(("Caveat:", "[Request interrupted")):
         return None
@@ -184,8 +190,9 @@ def _apply(progress: _Progress, entry: object) -> None:
     # A name the person gave it, with /rename or in the app: the newest wins.
     if kind == "custom-title":
         title_val = entry.get("customTitle")
-        if isinstance(title_val, str) and title_val:
-            progress.custom_title = short_title(title_val)
+        # An empty one is a name taken away, as Claude Code reads it.
+        if isinstance(title_val, str):
+            progress.custom_title = short_title(title_val) or None
 
     # Claude renames a conversation as it goes on: the newest name wins.
     if kind == "ai-title":
@@ -195,7 +202,7 @@ def _apply(progress: _Progress, entry: object) -> None:
 
     if kind == "last-prompt":
         prompt_val = entry.get("lastPrompt")
-        if isinstance(prompt_val, str) and (found := _prompt(prompt_val)):
+        if isinstance(prompt_val, str) and (found := _prompt(prompt_val)) and not found[1]:
             progress.last_prompt = found[0]
 
     # A transcript with no messages at all was never a conversation.
@@ -204,7 +211,9 @@ def _apply(progress: _Progress, entry: object) -> None:
 
     # What the person typed: not Claude Code's own messages (isMeta), a
     # subagent's (isSidechain), or a tool result.
-    if kind == "user" and entry.get("isSidechain") is not True and entry.get("isMeta") is not True:
+    # A compaction's summary is written as a user message too.
+    if (kind == "user" and entry.get("isSidechain") is not True and entry.get("isMeta") is not True
+            and entry.get("isCompactSummary") is not True):
         msg = entry.get("message")
         found = _prompt(msg.get("content")) if isinstance(msg, dict) else None
         if found is not None:

@@ -765,9 +765,12 @@
 
   var conversationsToggle = document.getElementById("conversations-toggle");
   var conversationsBody = document.getElementById("conversations-body");
+  var conversationsTabList = document.querySelector('#conversations [role="tablist"]');
   function foldConversations(folded) {
     conversationsToggle.setAttribute("aria-expanded", folded ? "false" : "true");
     conversationsBody.hidden = folded;
+    // Folded, the tabs would switch panes no one can see.
+    if (conversationsTabList) { conversationsTabList.hidden = folded; }
     // A folded box holds no stream, like a hidden tab.
     if (folded) { hideConversation(); }
   }
