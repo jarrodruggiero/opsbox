@@ -4,9 +4,8 @@
 # image. The image is public: no hostnames, IPs or usernames other than
 # opsbox.
 #
-# Tools come from three sources: (1) each tool's own official image, copied
-# by a multi-stage build so Dependabot can bump it; (2) signed vendor apt
-# repos for gh and Claude Code; (3) the Helm official tarball.
+# Tools come from official images tracked by Dependabot, signed vendor apt
+# repositories for gh and Claude Code, and official archives for Helm and Codex.
 #
 # A tool's image comes from its own project's registry where it publishes
 # one (ghcr.io, quay.io, registry.k8s.io). The rest are Docker Hub's, named
@@ -97,6 +96,7 @@ RUN set -eu; \
     printf '%s  %s\n' "$codex_sha" /tmp/codex-package.tar.gz | sha256sum -c -; \
     install -d -m 0755 /opt/codex /etc/codex; \
     tar --no-same-owner -xzf /tmp/codex-package.tar.gz -C /opt/codex; \
+    find /opt/codex -perm /6000 -type f -exec chmod a-s {} +; \
     ln -s /opt/codex/bin/codex /usr/local/bin/codex; \
     printf '[features]\ndaemon_updates = false\n' > /etc/codex/requirements.toml; \
     rm /tmp/codex-package.tar.gz

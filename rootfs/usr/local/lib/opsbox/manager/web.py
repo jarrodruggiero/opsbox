@@ -46,6 +46,8 @@ box beyond whether it's signed in.
 
 A session is the box's own user: it can open a shell and write files. That's what
 it's for, and why everything above guards who gets one.
+The separate provisioning bearer token grants administrative access to the box
+and its credentials. Signing out of the page or the box does not revoke it.
 """
 from __future__ import annotations
 
@@ -234,6 +236,7 @@ class Manager:
         self.owner_path = home / ".config/opsbox/manager/owner"
         self.config = config or Config(home)
         self.codex_owner_path = self.owner_path.with_name("codex-owner")
+        self._codex_owner_invalid = False
         self._codex_owner = self._read_codex_owner()
         self.codex_rc = codex_rc
         self.codex_console = codex_console
@@ -245,36 +248,58 @@ class Manager:
         self.codex_proof = None
         self.codex_timer = None
         self.codex_upgrade = None
+        self._codex_signing_out = False
 
     def _read_codex_owner(self) -> tuple[str, str] | None:
+        """Read the owner pin. An unreadable pin blocks Codex sign-in."""
         try:
             owner = json.loads(self.codex_owner_path.read_text())
+            if not isinstance(owner, list) or len(owner) != 2 or not all(isinstance(value, str) and value for value in owner):
+                raise ValueError("invalid owner record")
+            return owner[0], owner[1]
         except FileNotFoundError:
-            return None
-        if not isinstance(owner, list) or len(owner) != 2 or not all(isinstance(value, str) and value for value in owner):
-            raise ValueError("Invalid opsbox Codex owner.")
-        return owner[0], owner[1]
+            if not self.codex_owner_path.is_symlink():
+                return None
+        except (OSError, ValueError):
+            pass
+        self._codex_owner_invalid = True
+        print("opsbox-manager: could not read the Codex owner record; Codex sign-in is blocked.", file=sys.stderr, flush=True)
+        return None
 
     @property
     def mode(self) -> str | None:
-        # An existing Claude box keeps its owner and its browser sessions.
-        return self.config.mode or ("claude" if self.owner_path.exists() else None)
+        """Use the configured mode or recover it from the owner pins."""
+        if self.config.mode:
+            return self.config.mode
+        claude_owned = self.owner_path.exists() or self.owner_path.is_symlink()
+        codex_owned = self._codex_owner is not None or self._codex_owner_invalid or self.codex_owner_path.exists()
+        if claude_owned and codex_owned:
+            return "both"
+        if codex_owned:
+            return "codex"
+        return "claude" if claude_owned else None
 
     def enabled(self, provider: str) -> bool:
         return self.mode in (provider, "both")
 
     def choose_mode(self, mode: str) -> None:
+        """Claim a provider configuration only for a box with no existing sign-in."""
         with self.lock:
-            if self.mode is None and claude.identity(self.box_status()) is not None:
-                raise ValueError("This box already belongs to a Claude account.")
             if self.mode is not None:
                 raise ValueError("This box already has a provider configuration.")
+            if codex.identity(self.codex_home / "auth.json") is not None:
+                raise ValueError("This box already has a Codex sign-in.")
+            status = self.box_status()
+            if status.get("error") or status.get("loggedIn") is not False:
+                raise ValueError("Setup requires a box confirmed signed out of Claude.")
             if mode not in MODES or (mode != "claude" and self.codex_rc is None):
                 raise ValueError("Choose Claude Code, Codex, or both.")
             self.config.set_mode(mode)
 
     def valid_session(self, token: str | None) -> bool:
         mode = self.mode
+        if mode in ("codex", "both") and (self._codex_owner_invalid or self._codex_signing_out):
+            return False
         return mode is not None and self.sessions.valid(token, mode=mode)
 
     def codex_owner(self) -> tuple[str, str] | None:
@@ -308,6 +333,10 @@ class Manager:
 
     def start_codex(self, actor: str, upgrade: str | None = None) -> None:
         with self.lock:
+            if self._codex_owner_invalid:
+                raise ValueError("The Codex owner record is unreadable. Recover it from the host.")
+            if self._codex_signing_out:
+                raise ValueError("Wait for Codex to finish signing out, then try again.")
             if upgrade:
                 if self.mode != "claude" or not self.valid_session(upgrade):
                     raise ValueError("Sign in to Claude to add Codex.")
@@ -335,15 +364,15 @@ class Manager:
     def _connect_codex(self, mode: str) -> None:
         new_signin = not self.codex_signed_in()
         enable = self.mode != mode
+        if enable:
+            self.config.set_mode(mode)
+            self.sessions.revoke_all()
+            self.shells.close_all()
         if new_signin:
             codex.install_login(self.codex_flow.auth_path, self.codex_home)
         if self.codex_owner() is None:
             _write_private(self.codex_owner_path, json.dumps(self.codex_proof))
             self._codex_owner = self.codex_proof
-        if enable:
-            self.config.set_mode(mode)
-            self.sessions.revoke_all()
-            self.shells.close_all()
         if new_signin or enable:
             self.codex_rc.start()
 
@@ -385,12 +414,20 @@ class Manager:
                 self._clear_codex()
 
     def sign_codex_out(self) -> None:
+        """Revoke browser access before stopping Codex outside the manager lock."""
         with self.lock:
+            if self._codex_signing_out:
+                return
             self.sessions.revoke_all()
-            self.shells.close_all()
             self._clear_flow()
             self._clear_codex()
+            self._codex_signing_out = True
+        try:
+            self.shells.close_all()
             self.codex_rc.sign_out()
+        finally:
+            with self.lock:
+                self._codex_signing_out = False
 
     def owner(self) -> tuple[str, str] | None:
         """The (email, orgId) this box belongs to, or None before its first sign-in."""
@@ -1181,6 +1218,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not session:
             self._text(403, b"Sign in first, then try again.")
             return
+        if not files.UPLOAD_SLOTS.acquire(blocking=False):
+            self._refuse(503, "The box is handling other uploads. Try again.")
+            return
+        try:
+            self._upload_file(session)
+        finally:
+            files.UPLOAD_SLOTS.release()
+
+    def _upload_file(self, session: str) -> None:
+        """Read and verify one multipart upload while holding an upload slot."""
         try:
             length = int(self.headers.get("Content-Length", ""))
         except ValueError:

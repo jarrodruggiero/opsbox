@@ -55,7 +55,8 @@ def test_file_upload_limit_default_and_overrides(tmp_path, monkeypatch):
     "manager:\n  pot: 8080\n", "mode: other\n", "manager:\n  port: true\n",
     "environment:\n  HOME: /somewhere\n", "environment:\n  RETRIES: 5\n",
     "manager:\n  max_file_size_bytes: 0\n", "manager:\n  max_file_size_bytes: true\n",
-    "manager:\n  max_file_size_bytes: 2MiB\n", "manager:\n  max_file_size_bytes: 10000000000\n",
+    "manager:\n  max_file_size_bytes: 2MiB\n", "manager:\n  max_file_size_bytes: 67108865\n",
+    "api:\n  trusted_tls_proxy: proxy.example.com\n",
 ])
 def test_invalid_settings_fail_before_starting_providers(tmp_path, monkeypatch, text):
     path = tmp_path / "opsbox.yaml"

@@ -318,7 +318,8 @@
         var job = jobs[index];
         // Not sent: it would only be refused, after all of it had gone.
         if (job.file.size > limit) {
-          refuse(job, "That file is over the " + limit / 1048576 + " MiB limit.");
+          var displayLimit = limit % 1048576 === 0 ? (limit / 1048576) + " MiB" : limit + " byte";
+          refuse(job, "That file is over the " + displayLimit + " limit.");
           next(index + 1);
           return;
         }

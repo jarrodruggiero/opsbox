@@ -43,6 +43,7 @@ def main() -> int:
         base_env=config.environment,
     )
     codex_console = supervisor.Console()
+    threading.Thread(target=mirror, args=(codex_console,), daemon=True).start()
     codex_rc = codex.RemoteControl(
         codex_console, home=home / ".codex", workdir=workdir,
         env_file=keys.env_path(), owner=lambda: manager.codex_owner(), base_env=config.environment,

@@ -36,8 +36,8 @@ MARK = (
 # the same list as the state changes.
 ACTION_STATES = {
     "start": ("stopped",),
-    "stop": ("running", "asking", "backing-off", "signed-out"),
-    "restart": ("running", "asking", "backing-off"),
+    "stop": ("starting", "running", "asking", "backing-off", "signed-out"),
+    "restart": ("starting", "running", "asking", "backing-off"),
 }
 
 
@@ -175,7 +175,7 @@ def _signin(ctx: dict) -> str:
 def _setup(ctx: dict) -> str:
     if ctx["setup_step"] == "welcome":
         return (
-            '<div class="setup-welcome"><a class="button primary" href="/setup">Get Started</a></div>'
+            '<div class="setup-welcome"><a class="button primary" href="/setup">Get started</a></div>'
         )
     options = "".join(
         f'<label class="provider"><input type="radio" name="mode" value="{mode}" required><span>{label}</span></label>'

@@ -160,7 +160,7 @@ def test_only_files_the_page_saved_can_be_removed(home: pathlib.Path) -> None:
     assert files.listing() == []
 
 
-@pytest.mark.parametrize("relative", files.EARLIER_PATHS)
+@pytest.mark.parametrize("relative", files.CREDENTIAL_PATHS)
 def test_what_the_first_managers_keys_page_saved_is_still_listed(relative: str, home: pathlib.Path) -> None:
     """A box that used the first manager can still see, replace and remove what it put there."""
     (home / relative).parent.mkdir(parents=True)

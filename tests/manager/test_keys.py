@@ -119,12 +119,11 @@ def test_a_hidden_value_never_comes_back(home: pathlib.Path) -> None:
     ("GH_TOKEN", "x"),
     ("my_secret", "x"),
     ("DB_PASSWORD", "x"),
-    ("ANTHROPIC_KEY", "x"),
     ("OPENAI_API_KEY", "x"),
     ("DB_PASS", "x"),
     ("MYSQL_PWD", "x"),
     ("SOME_JWT", "x"),
-    ("HTTPS_PROXY", "http://user:SENTINEL@proxy:3128"),
+    ("PROXY_URL", "http://user:SENTINEL@proxy:3128"),
     ("CACHE_URL", "redis://:SENTINEL@cache:6379"),
     ("REPO_URL", "https://ghp_SENTINEL@github.com/me/repo.git"),
 ])
@@ -134,7 +133,7 @@ def test_what_looks_secret_is_hidden_whether_or_not_it_was_ticked(name: str, val
     assert keys.env_rows() == [{"name": name, "hidden": True, "value": None}]
 
 
-@pytest.mark.parametrize("name, value", [("GIT_AUTHOR_NAME", "Jarrod"), ("TZ", "Australia/Melbourne"), ("DOCKER_HOST", "ssh://x@y"), ("HTTPS_PROXY", "http://proxy:3128")])
+@pytest.mark.parametrize("name, value", [("AUTHOR_NAME", "Jarrod"), ("TZ", "Australia/Melbourne"), ("DOCKER_HOST", "ssh://x@y"), ("PROXY_URL", "http://proxy:3128")])
 def test_ordinary_settings_stay_visible(name: str, value: str) -> None:
     """Over-hiding has a cost too: AUTHOR must not match the "auth" pattern, nor ssh://x@y the password one."""
     keys.set_env(name, value)
@@ -158,6 +157,16 @@ def test_a_file_written_by_hand_or_an_older_version_is_still_hidden(home: pathli
     write_env(home, "GH_TOKEN=SENTINEL-7f3a\nHTTPS_PROXY=http://u:SENTINEL-7f3a@proxy\nTZ=UTC\n")
     assert "SENTINEL-7f3a" not in str(keys.env_rows())
     assert {"name": "TZ", "hidden": False, "value": "UTC"} in keys.env_rows()
+
+
+def test_saved_execution_overrides_are_denied_by_the_page_and_processes(home: pathlib.Path) -> None:
+    names = ("LD_PRELOAD", "PATH", "GIT_AUTHOR_NAME", "http_proxy", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS",
+             "KUBECTL_EXTERNAL_DIFF", "TF_CLI_CONFIG_FILE")
+    write_env(home, "".join(f"{name}=unsafe\n" for name in names) + "TZ=UTC\n")
+    for name in names:
+        with pytest.raises(keys.Refused):
+            keys.set_env(name, "unsafe")
+    assert keys.read_env_file(keys.env_path()) == {"TZ": "UTC"}
 
 
 def test_an_unreadable_hidden_list_hides_everything(home: pathlib.Path) -> None:

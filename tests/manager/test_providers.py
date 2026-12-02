@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -58,7 +61,7 @@ def test_wizard_and_codex_only(provider_box, monkeypatch):
     box = provider_box
     browser = Browser(box.port)
     welcome = render.page(browser.ctx())
-    assert 'href="/setup">Get Started' in welcome
+    assert 'href="/setup">Get started' in welcome
     assert "Sign in to Claude" not in welcome
     options = render.page(context_of(browser.get("/setup")))
     for value in ("claude", "codex", "both"):
@@ -116,6 +119,140 @@ def test_both_proofs_are_required_in_the_same_browser(provider_box):
     assert browser.post("/box/signout", {"csrf": browser.csrf()}).status == 303
     assert stranger.get("/api/status").status == 401
     assert codex.identity(live) == ("user-1", "workspace-1")
+
+
+def test_losing_mode_keeps_the_codex_owner_and_refuses_setup(provider_box):
+    box = provider_box
+    owner = Browser(box.port)
+    assert choose(owner, "codex").status == 303
+    assert sign_into_codex(owner).status == 303
+    box.manager.config.path.write_text("# mode: both\nmanager:\n  hosts: [opsbox.home]\n")
+    box.manager.config.mode = None
+    stranger = Browser(box.port)
+    assert box.manager.mode == "codex"
+    assert choose(stranger, "claude").status == 400
+    assert stranger.post("/signin/start", {"csrf": pre(stranger)}).status == 400
+    assert stranger.get("/api/status").status == 401
+    assert owner.get("/api/status").status == 200
+    assert not box.manager.owner_path.exists()
+
+
+def test_setup_refuses_unknown_claude_status(provider_box, monkeypatch):
+    monkeypatch.setattr(provider_box.manager, "box_status", lambda: {"error": "not available", "loggedIn": False})
+    assert choose(Browser(provider_box.port), "codex").status == 400
+
+
+def test_legacy_claude_signin_is_adopted_without_yaml(provider_box):
+    box = provider_box
+    (Path(os.environ["FAKE_CLAUDE_HOME"]) / "signed-in").write_text("me@example.com")
+    assert not box.manager.owner_path.exists()
+    assert not box.manager.config.path.exists()
+    box.manager.box_status()
+    assert box.manager.mode == "claude"
+    assert box.manager.owner() == ("me@example.com", "org-1")
+    assert box.rc.calls == ["start"]
+
+    token = box.manager.sessions.issue("pre-upgrade")
+    stored = box.manager.sessions.path
+    sessions = json.loads(stored.read_text())
+    for session in sessions.values():
+        session.pop("mode")
+    stored.write_text(json.dumps(sessions))
+    browser = Browser(box.port)
+    browser.cookies[web.SESSION_COOKIE] = token
+    assert browser.get("/api/status").status == 200
+
+
+def test_unreadable_codex_owner_blocks_codex_without_blocking_claude(provider_box):
+    box = provider_box
+    box.manager.codex_owner_path.parent.mkdir(parents=True, exist_ok=True)
+    box.manager.codex_owner_path.write_text("{unreadable")
+    box.manager._codex_owner = box.manager._read_codex_owner()
+    assert box.manager.mode == "codex"
+    browser = Browser(box.port)
+    assert browser.post("/signin/codex/start", {"csrf": pre(browser)}).status == 400
+    assert choose(browser, "claude").status == 400
+    box.manager.config.mode = "claude"
+    assert sign_in(browser).status == 303
+    assert browser.get("/api/status").status == 200
+
+
+def test_codex_signout_releases_manager_lock(provider_box, monkeypatch):
+    box = provider_box
+    browser = Browser(box.port)
+    assert choose(browser, "codex").status == 303
+    assert sign_into_codex(browser).status == 303
+    stopping, release = threading.Event(), threading.Event()
+
+    def sign_out():
+        stopping.set()
+        release.wait(timeout=5)
+
+    monkeypatch.setattr(box.codex_rc, "sign_out", sign_out)
+    thread = threading.Thread(target=box.manager.sign_codex_out)
+    thread.start()
+    try:
+        assert stopping.wait(timeout=2)
+        assert box.manager.lock.acquire(timeout=1)
+        box.manager.lock.release()
+        assert browser.get("/api/status").status == 401
+    finally:
+        release.set()
+        thread.join(timeout=2)
+
+
+def until(condition, timeout=5):
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "Codex supervisor did not reach the expected state"
+        time.sleep(0.02)
+
+
+def test_real_codex_supervisor_recovers_pairs_and_stops(provider_box, monkeypatch):
+    box = provider_box
+    browser = Browser(box.port)
+    assert choose(browser, "codex").status == 303
+    assert sign_into_codex(browser).status == 303
+    console = Console()
+    rc = codex.RemoteControl(console, home=box.manager.codex_home, workdir=str(box.home),
+                             env_file=box.home / "unused", owner=box.manager.codex_owner, binary=box.manager.codex_binary)
+    commands = box.home / "commands"
+    monkeypatch.setenv("FAKE_CODEX_COMMAND_LOG", str(commands))
+    monkeypatch.setenv("FAKE_CODEX_BAD_START", "1")
+    rc.start()
+    try:
+        until(lambda: b"temporary connection failure" in console.output())
+        monkeypatch.delenv("FAKE_CODEX_BAD_START")
+        monkeypatch.setenv("FAKE_CODEX_BAD_JSON", "1")
+        until(lambda: commands.read_text().count("remote-control start") >= 2)
+        monkeypatch.delenv("FAKE_CODEX_BAD_JSON")
+        until(lambda: rc.status()["state"] == "running")
+        assert rc.pair() == "TEST-PAIR"
+        monkeypatch.setenv("FAKE_CODEX_BAD_PAIR", "1")
+        with pytest.raises(ValueError, match="pairing code"):
+            rc.pair()
+        assert b"TEST-PRIVATE-PAIR" not in console.output()
+        monkeypatch.setenv("FAKE_CODEX_SLOW_START", "1")
+        assert rc.restart()
+        until(lambda: commands.read_text().count("remote-control start") >= 4)
+        rc.stop()
+        assert rc.status()["state"] == "stopped"
+        assert "disable-remote-control\nremote-control stop --json\n" in commands.read_text()
+        rc.sign_out()
+        assert not (box.manager.codex_home / "auth.json").exists()
+    finally:
+        rc.stop()
+
+
+def test_codex_supervisor_replaces_an_unpinned_package(tmp_path):
+    home = tmp_path / "codex"
+    current = home / "packages/app-server-daemon/current"
+    current.mkdir(parents=True)
+    (current / "untrusted").touch()
+    rc = codex.RemoteControl(Console(), home=home, workdir=str(tmp_path), env_file=tmp_path / "unused", owner=lambda: None)
+    rc._package()
+    assert current.readlink() == Path(codex.CODEX).parents[1]
+
 
 
 def test_existing_claude_browser_can_add_codex_and_other_sessions_must_reauthenticate(provider_box):

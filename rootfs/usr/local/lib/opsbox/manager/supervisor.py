@@ -16,6 +16,7 @@ from .ptyproc import PtyProcess
 # What the page says for each state: never colour alone, always a word and a symbol.
 STATE_LABELS = {
     "running": ("\u25cf", "Running"),
+    "starting": ("\u25d0", "Connecting"),
     "stopped": ("\u25a0", "Stopped"),
     "backing-off": ("\u25d0", "Restarting soon"),
     "asking": ("?", "Waiting for you"),
