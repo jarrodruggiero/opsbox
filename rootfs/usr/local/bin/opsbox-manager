@@ -92,11 +92,13 @@ def main() -> int:
             # page lists every conversation to open by hand.
             traceback.print_exc(file=sys.stderr)
             console.note(f"couldn't reopen conversations: {failed}")
-        noted.start()
     elif manager.mode is None:
         manager.box_status()  # Adopt a box already authenticated with the old CLI flow.
     if manager.enabled("codex"):
         codex_rc.start()
+    # Always, though Claude may only be chosen later, in the wizard: it notes
+    # nothing while Remote Control isn't running.
+    noted.start()
     done = threading.Event()
     port = config.port
     try:
