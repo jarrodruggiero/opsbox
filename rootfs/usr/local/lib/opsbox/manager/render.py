@@ -308,7 +308,9 @@ CODEX_THREAD_STATES = {
 
 def _conversation_main(row: dict) -> str:
     """What a conversation is, where and when, and the person's last prompt if there's one."""
-    meta = " · ".join(part for part in (row["folder"], when_text(row["last_active"])) if part)
+    # No time at all, rather than 1 Jan 1970, for one Codex couldn't give.
+    when = when_text(row["last_active"]) if row["last_active"] else ""
+    meta = " · ".join(part for part in (row["folder"], when) if part)
     name = e(row["title"]) if row["title"] else '<span class="untitled">Untitled</span>'
     last = f'<div class="rowmeta lastprompt">Last: {e(row["last_prompt"])}</div>' if row.get("last_prompt") else ""
     return f'<div class="rowmain"><div class="rowname">{name}</div><div class="rowmeta">{e(meta)}</div>{last}</div>'

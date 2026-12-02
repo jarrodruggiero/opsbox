@@ -81,12 +81,14 @@ def test_nothing_listed_without_a_daemon(home, tmp_path) -> None:
         path.unlink()
 
 
-@pytest.mark.parametrize("misbehaviour", ["accept_key", "status_line", "error_for", "huge"])
+@pytest.mark.parametrize("misbehaviour", ["accept_key", "status_line", "error_for", "huge", "big_ping"])
 def test_a_daemon_that_answers_wrongly_lists_nothing(home, daemon, monkeypatch, misbehaviour) -> None:
     """A wrong handshake, a refused upgrade, an error reply or an oversized message: None."""
     daemon.threads = [thread(A, name="x")]
     if misbehaviour == "accept_key":
         daemon.accept_key = "d3Jvbmc="
+    elif misbehaviour == "big_ping":
+        daemon.big_ping = True
     elif misbehaviour == "status_line":
         daemon.status_line = "HTTP/1.1 400 Bad Request"
     elif misbehaviour == "error_for":
@@ -147,3 +149,32 @@ def test_archive_failures_say_what_to_do(home, daemon) -> None:
     daemon.stop()
     with pytest.raises(Refused, match="Codex Remote Control is running"):
         threads.archive(B)
+
+
+def test_what_a_daemon_says_is_bounded(home, daemon, monkeypatch) -> None:
+    """Times past year 9999, folders past MAX_FOLDER, more threads than asked for, and an id twice: none reach the page."""
+    monkeypatch.setattr(codex_threads, "LIST_LIMIT", 3)
+    daemon.threads = [
+        thread(A, name="far future", updated=10**400),
+        thread(B, name="past 9999", updated=10**300, cwd="/" + "x" * codex_threads.MAX_FOLDER),
+        thread(A, name="the same id again", updated=5),
+        thread(C, name="past the limit"),
+    ]
+    listed = Threads(home).list()
+    assert [(t.id, t.title, t.cwd, t.last_active) for t in listed] == [
+        (A, "the same id again", "/home/opsbox/workspace", 5.0),
+        (B, "past 9999", None, 0.0),
+    ]
+
+
+def test_a_failed_listing_forgets_what_could_be_archived(home, daemon) -> None:
+    """An id from an earlier daemon is never sent to whatever answers next."""
+    daemon.threads = [thread(A, name="one")]
+    threads = Threads(home)
+    threads.list()
+    daemon.error_for = {"thread/list"}
+    threads._cached = None
+    assert threads.list() is None
+    daemon.error_for = set()
+    with pytest.raises(Refused, match="isn't on this box"):
+        threads.archive(A)

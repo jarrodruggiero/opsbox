@@ -463,6 +463,14 @@ def test_both_providers_get_a_tab_each() -> None:
     assert "data-tab=" not in section
 
 
+def test_a_conversation_with_no_time_shows_none() -> None:
+    """Not 1 Jan 1970: a Codex conversation whose time the daemon couldn't give."""
+    page = render.page(ctx(mode="codex", codex_rc={"state": "running"}, codex_signed_in=True, codex_conversations={
+        "rows": [{"id": CODEX_A, "title": "No time", "folder": "~/workspace", "last_active": 0.0, "state": "idle"}],
+        "more": 0}))
+    assert '<div class="rowmeta">~/workspace</div>' in page and "1970" not in page
+
+
 def test_codex_conversations_say_when_they_cannot_be_listed() -> None:
     page = render.page(ctx(mode="codex", codex_rc={"state": "stopped"}, codex_signed_in=True, codex_conversations=None))
     section = page[page.index('id="conversations"'):page.index('id="files"')]

@@ -49,6 +49,11 @@ CACHE_SECONDS = 10.0
 MAX_MESSAGE = 8 * 1048576
 MAX_HEAD = 16 * 1024
 
+# The longest folder kept, and the latest time believed: year 9999, past which
+# dates can't be shown. A daemon that says more is wrong, or hostile.
+MAX_FOLDER = 4096
+LATEST = 253402300799
+
 # The thread states the page knows. "notLoaded" is a thread at rest on disk.
 STATES = ("notLoaded", "idle", "active", "systemError")
 
@@ -61,7 +66,7 @@ class Unavailable(Exception):
 
 @dataclass(frozen=True)
 class Thread:
-    """One Codex conversation, as the page lists it."""
+    """One Codex conversation, as the page lists it. last_active is 0.0 when Codex gave no usable time."""
 
     id: str
     title: str
@@ -156,7 +161,8 @@ class _Connection:
             elif length == 127:
                 length = struct.unpack(">Q", self._take(8))[0]
             mask = self._take(4) if second & 0x80 else None
-            if size + length > MAX_MESSAGE:
+            if size + length > MAX_MESSAGE or (opcode >= 0x8 and length > 125):
+                # A control frame is 125 bytes at most (RFC 6455).
                 raise ValueError("message too long")
             payload = self._take(length)
             if mask:
@@ -213,14 +219,16 @@ def _thread(entry: object) -> Thread | None:
         if isinstance(source, str) and (title := short_title(source)):
             break
     cwd = entry.get("cwd")
+    if not isinstance(cwd, str) or len(cwd) > MAX_FOLDER:
+        cwd = None
     updated = entry.get("updatedAt")
     status = entry.get("status")
     state = status.get("type") if isinstance(status, dict) else None
     return Thread(
         id=thread_id,
         title=title,
-        cwd=cwd if isinstance(cwd, str) and cwd else None,
-        last_active=float(updated) if type(updated) is int and updated >= 0 else 0.0,
+        cwd=cwd or None,
+        last_active=float(updated) if type(updated) is int and 0 <= updated <= LATEST else 0.0,
         state=state if state in STATES else "notLoaded",
     )
 
@@ -259,13 +267,15 @@ class Threads:
                     connection.close()
                 data = result.get("data")
                 if isinstance(data, list):
-                    threads = [thread for entry in data if (thread := _thread(entry)) is not None]
+                    # No more than asked for, and each id once, whatever the daemon says.
+                    threads = list({thread.id: thread for entry in data[:LIST_LIMIT]
+                                    if (thread := _thread(entry)) is not None}.values())
                     threads.sort(key=lambda t: (-t.last_active, t.id))
-            except (Unavailable, OSError, ValueError, RecursionError, Refused):
+            except (Unavailable, OSError, ValueError, RecursionError, OverflowError, Refused):
                 threads = None
             self._cached = (now, threads)
-            if threads is not None:
-                self._listed = {thread.id for thread in threads}
+            # Only what this listing said can be archived: not an id from a daemon since replaced.
+            self._listed = {thread.id for thread in threads} if threads is not None else set()
             return threads
 
     def archive(self, thread_id: str) -> None:
@@ -282,7 +292,7 @@ class Threads:
             except Refused:
                 # The daemon's own answer: Refused is a ValueError, so before the next line.
                 raise
-            except (Unavailable, OSError, ValueError, RecursionError):
+            except (Unavailable, OSError, ValueError, RecursionError, OverflowError):
                 raise Refused("Couldn't reach Codex. Check that Codex Remote Control is running.") from None
             finally:
                 self._cached = None
