@@ -41,6 +41,7 @@ class FakeDaemon:
         self.silent = False          # never answers
         self.error_for = set()       # methods answered with a JSON-RPC error
         self.huge = 0                # bytes of padding in thread/list's reply
+        self.big_ping = False        # a ping longer than a control frame may be
         self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.server.bind(str(self.path))
         self.server.listen(4)
@@ -142,6 +143,8 @@ class FakeDaemon:
         else:
             reply = {"id": message["id"], "error": {"code": -32601, "message": "unknown"}}
         data = json.dumps(reply).encode()
+        if self.big_ping:
+            client.sendall(self._frame(0x9, b"p" * 126))
         if self.chatter:
             client.sendall(self._frame(0x9, b"are you there"))
             client.sendall(self._frame(0x1, json.dumps({"method": "thread/status/changed", "params": {}}).encode()))

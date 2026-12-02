@@ -169,10 +169,11 @@ in the image. The manager page puts things there three ways:
 - **Environment:** settings apply the next time Remote Control or a
   shell starts. Hide a value and it's never sent to a browser again (names that
   look secret, like `GH_TOKEN`, hide themselves, and a hidden one stays hidden
-  until you remove it). The page and the provisioning API refuse settings that
-  change what runs or whom tools trust: `PATH`, editors and pagers, proxies,
-  certificates, `GIT_*` apart from the author and committer names, and the
-  like. Set those in the container's environment or `config.yaml`, which only
+  until you remove it). The page and the provisioning API refuse settings known
+  to change what runs, whom tools trust or where they send things: `PATH`,
+  editors and pagers, shell prompts, `MAKEFLAGS`, proxies, certificates,
+  `GIT_*` apart from the author and committer names, and the like. No such list
+  is complete. Set those in the container's environment or `config.yaml`, which only
   refuse what would take the box's sign-ins away. A setting saved before it was
   refused is listed as not applied, so you can remove it.
 - **SSH key:** generated on the box, with only its public half shown.
@@ -206,7 +207,8 @@ access, put HTTPS in front of opsbox and set `api.trusted_tls_proxy` or
 `OPSBOX_API_TRUSTED_TLS_PROXY` to the proxy's IP as seen by opsbox. An ingress
 that runs on several nodes connects from each, so list each node's address
 (comma-separated in the variable). Addresses only, not a range: anything in a
-range could claim it came over HTTPS. Configure the
+range could claim it came over HTTPS. A node's address also covers whatever
+else on that node reaches opsbox from it, such as other pods. Configure the
 proxy to overwrite `X-Forwarded-Proto` with `https` for requests served over TLS
 and keep the plain HTTP backend private.
 

@@ -162,7 +162,10 @@ def test_a_file_written_by_hand_or_an_older_version_is_still_hidden(home: pathli
 def test_saved_execution_overrides_are_denied_by_the_page_and_processes(home: pathlib.Path) -> None:
     names = ("LD_PRELOAD", "PATH", "GIT_SSH_COMMAND", "http_proxy", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS",
              "KUBECTL_EXTERNAL_DIFF", "TF_CLI_CONFIG_FILE", "CLAUDE_CODE_SHELL_PREFIX", "CLAUDE_ENV_FILE",
-             "SHELL", "npm_config_script_shell", "KUBE_EDITOR", "PERL5OPT", "GH_BROWSER")
+             "SHELL", "npm_config_script_shell", "KUBE_EDITOR", "PERL5OPT", "GH_BROWSER",
+             # Each shown by the security review to run code or send a sign-in elsewhere.
+             "PS0", "MAKEFLAGS", "MAKEFILES", "TERRAFORM_CONFIG", "OPENAI_BASE_URL",
+             "OTEL_EXPORTER_OTLP_ENDPOINT", "CODEX_SANDBOX", "CURL_CA_BUNDLE")
     write_env(home, "".join(f"{name}=unsafe\n" for name in names) + "TZ=UTC\n")
     for name in names:
         with pytest.raises(keys.Refused, match="container's environment or config.yaml"):

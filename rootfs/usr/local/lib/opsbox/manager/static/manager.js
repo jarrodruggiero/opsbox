@@ -796,7 +796,7 @@
   }
   if (conversationTabNames.length) {
     var lastTab = remembered("opsbox-conversations-tab");
-    if (conversationTabs[lastTab]) { showConversations(lastTab); }
+    if (Object.prototype.hasOwnProperty.call(conversationTabs, lastTab)) { showConversations(lastTab); }
     conversationTabNames.forEach(function (name) {
       conversationTabs[name].addEventListener("click", function () { showConversations(name); });
       conversationTabs[name].addEventListener("keydown", function (event) {

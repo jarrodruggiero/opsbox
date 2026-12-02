@@ -44,10 +44,10 @@ ENV_REFUSED: dict[str, str] = {
     "HOME": "Everything on the box, its sign-in included, lives under it.",
 }
 # Settings the page and the provisioning API refuse, because each can make a
-# tool run something or trust someone it otherwise wouldn't. The box's owner
-# sets these in the container's environment or config.yaml instead, which the
-# API can't write. A list can't be complete: it keeps the API's token from
-# being a shell by one setting, and the docs still call that token an admin's.
+# tool run something, trust someone or send something elsewhere. The box's
+# owner sets these in the container's environment or config.yaml instead,
+# which the API can't write. A list like this can't be complete, which is why
+# the docs treat the API's token as an administrator's.
 ENV_EXECUTION_NAMES = {
     "PATH", "BASH_ENV", "ENV", "NODE_OPTIONS", "NODE_EXTRA_CA_CERTS", "PROMPT_COMMAND",
     "PYTHONPATH", "PYTHONHOME", "DOCKER_CONFIG", "KUBECONFIG", "KUBECTL_EXTERNAL_DIFF",
@@ -61,8 +61,21 @@ ENV_EXECUTION_NAMES = {
     # Code an interpreter loads first.
     "PERL5OPT", "PERL5LIB", "PERLLIB", "PERL5DB", "RUBYOPT", "RUBYLIB",
     "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS",
+    # Bash's prompts expand $(...) as they're shown; readline's and less's key files.
+    "PS0", "PS1", "PS2", "PS3", "PS4", "INPUTRC", "LESSKEYIN",
+    # Make reads options, and makefiles, from these before any Makefile.
+    "MAKEFLAGS", "GNUMAKEFLAGS", "MFLAGS", "MAKEFILES",
+    # Files of settings that can name a program to run, or code to load.
+    "TERRAFORM_CONFIG", "PSQLRC", "PYTHONSTARTUP", "NODE_REPL_EXTERNAL_MODULE",
+    "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE",
+    # Where Codex sends its sign-in, and certificates by other names than SSL_CERT_*.
+    "OPENAI_BASE_URL", "OPENAI_API_BASE",
+    "NODE_TLS_REJECT_UNAUTHORIZED", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE",
+    # Claude Code's telemetry, which with OTEL_* would send prompts elsewhere.
+    "CLAUDE_CODE_ENABLE_TELEMETRY",
 }
-ENV_EXECUTION_PREFIXES = ("LD_", "DYLD_", "SSL_CERT_", "ANTHROPIC_", "GIT_", "OPSBOX_", "TF_CLI_ARGS", "NPM_CONFIG_")
+ENV_EXECUTION_PREFIXES = ("LD_", "DYLD_", "SSL_CERT_", "ANTHROPIC_", "GIT_", "OPSBOX_", "TF_CLI_ARGS", "NPM_CONFIG_",
+                          "CODEX_", "OTEL_")
 # Under a refused prefix, but only a name: who commits, not what runs.
 ENV_ALLOWED = {"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"}
 
