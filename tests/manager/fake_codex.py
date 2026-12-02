@@ -49,7 +49,8 @@ for line in sys.stdin:
         claims = {"https://api.openai.com/auth": {"chatgpt_user_id": "user-1", "chatgpt_account_id": workspace}}
         payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
         credentials = {"auth_mode": "chatgpt", "tokens": {"id_token": f"test.{payload}.signature", "account_id": workspace}}
-        (host / "auth.json").write_text(json.dumps(credentials))
+        cache = "pending-auth.json" if os.environ.get("FAKE_CODEX_DEFER_CACHE") else "auth.json"
+        (host / cache).write_text(json.dumps(credentials))
         send({"id": request_id, "result": {"type": "chatgptDeviceCode", "verificationUrl": "https://auth.openai.com/codex/device",
                                           "userCode": "TEST-CODE", "loginId": "login-1"}})
         send({"method": "account/login/completed", "params": {"loginId": "login-1", "success": True}})

@@ -59,6 +59,8 @@ class LoginFlow:
         self.messages: queue.Queue[dict | None] = queue.Queue()
         self.login_id = None
         self.expires = time.monotonic() + 900
+        self.completed = False
+        self.output_closed = False
 
     def _read(self, stdout) -> None:
         try:
@@ -117,21 +119,28 @@ class LoginFlow:
         return url, code
 
     def account(self) -> tuple[str, str] | None:
-        """Return a verified identity, or None while OpenAI is still waiting."""
-        while not self.messages.empty():
-            message = self.messages.get_nowait()
+        """Return a verified identity, or None while confirmation or its cache is pending."""
+        while True:
+            try:
+                message = self.messages.get_nowait()
+            except queue.Empty:
+                break
             if message is None:
+                self.output_closed = True
                 break
             params = message.get("params")
             if (message.get("method") == "account/login/completed" and isinstance(params, dict)
                     and params.get("loginId") == self.login_id):
-                if params.get("success") is True and (account := identity(self.auth_path)):
-                    return account
-                break
-        else:
-            if time.monotonic() < self.expires and self.process.poll() is None:
-                return None
-        raise ValueError("Codex device sign-in expired or failed. Start again.")
+                if params.get("success") is not True:
+                    raise ValueError("OpenAI couldn't approve this device code. Start sign-in again.")
+                self.completed = True
+        if time.monotonic() >= self.expires:
+            raise ValueError("The Codex device code expired. Start sign-in again.")
+        if self.completed and (account := identity(self.auth_path)):
+            return account
+        if self.output_closed:
+            raise ValueError("Codex device sign-in ended before the account was ready. Start sign-in again.")
+        return None
 
     def close(self) -> None:
         if self.process is not None:
