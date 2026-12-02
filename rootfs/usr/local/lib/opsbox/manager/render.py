@@ -81,6 +81,18 @@ def _field(value: str, name: str = "csrf") -> str:
     return f'<input type="hidden" name="{e(name)}" value="{e(value)}">'
 
 
+def when_text(when: float) -> str:
+    """A date and time for a person to read: 6 Nov 2026, 13:05."""
+    return f"{date_text(when)}, {time.strftime('%H:%M', time.localtime(when))}"
+
+
+def conversation_status(state: str) -> tuple[str, str]:
+    """A held conversation's state as a symbol and a word: running means it's in the app."""
+    if state == "running":
+        return "\u25cf", "In the app"
+    return STATE_LABELS.get(state, ("?", "Unknown"))
+
+
 def _form(ctx: dict, action: str, label: str, *, css: str = "secondary", confirm: str | None = None,
           fields: dict[str, str] | None = None, fetch: bool = False, attrs: str = "") -> str:
     """A form that's only a button: every action on the page that takes no typing."""
@@ -184,6 +196,58 @@ def _console(ctx: dict) -> str:
         '<div class="terminal" id="pane-rc" role="tabpanel" aria-labelledby="tab-rc"></div>'
         '<div class="terminal" id="pane-shell" role="tabpanel" aria-labelledby="tab-shell" hidden></div>'
         '</div><noscript><p class="sub">The console needs JavaScript.</p></noscript></section>'
+    )
+
+
+def _conversation_row(ctx: dict, row: dict) -> str:
+    """One past conversation: what it was, where and when, and opening or closing it."""
+    fields = {"id": row["id"]}
+    held = row["held"]
+    meta = " · ".join(part for part in (row["folder"], when_text(row["last_active"])) if part)
+    name = e(row["title"]) if row["title"] else '<span class="untitled">Untitled</span>'
+    if held is None:
+        status = ""
+        actions = _form(ctx, "/conversations/open", "Open", css="primary small", fields=fields)
+        question = ""
+    else:
+        symbol, word = conversation_status(held["state"])
+        status = (
+            f'<span class="status state-{e(held["state"])}" data-conversation-status>'
+            f'<span class="symbol" aria-hidden="true">{symbol}</span><span class="word">{e(word)}</span></span>'
+        )
+        actions = (
+            f'<button type="button" class="secondary small" data-console="{e(row["id"])}">Console</button>'
+            + _form(ctx, "/conversations/close", "Close", css="secondary small", fields=fields,
+                    confirm="Close this conversation? It leaves the Claude app, and its transcript is kept.")
+        )
+        asked = held.get("question")
+        question = (
+            f'<div class="callout" data-conversation-question{"" if asked else " hidden"}><p>{e(asked or "")}</p><div class="actions">'
+            f'{_form(ctx, "/conversations/answer", "Yes", css="primary small", fetch=True, fields={**fields, "answer": "yes", "question": asked or ""})}'
+            f'{_form(ctx, "/conversations/answer", "No", css="secondary small", fetch=True, fields={**fields, "answer": "no", "question": asked or ""})}'
+            "</div></div>"
+        )
+    return (
+        f'<li class="row conversation" data-conversation="{e(row["id"])}"><div class="rowmain"><div class="rowname">{name}</div>'
+        f'<div class="rowmeta">{e(meta)}</div></div><div class="actions">{status}{actions}</div>{question}</li>'
+    )
+
+
+def _conversations(ctx: dict) -> str:
+    """The box's past conversations, newest first, and holding them open in the Claude app."""
+    listed = ctx["conversations"]
+    rows = "".join(_conversation_row(ctx, row) for row in listed["rows"])
+    listing = f'<ul class="rows">{rows}</ul>' if rows else '<p class="empty">No conversations yet.</p>'
+    more = (
+        f'<p class="more"><a href="/?conversations=all#conversations">Show all ({listed["more"]} more)</a></p>'
+        if listed["more"] else ""
+    )
+    return (
+        '<section class="panel" id="conversations"><div class="panelhead"><div><h2>Conversations</h2>'
+        '<p class="sub">Open one to carry on in the Claude app. Open ones reopen when the box restarts.</p></div></div>'
+        f'{listing}{more}'
+        '<div class="termframe" id="conversation-frame" hidden></div>'
+        "</section>"
     )
 
 
@@ -299,7 +363,7 @@ def _signed_in(ctx: dict) -> str:
     box = ctx["box"]
     signin = _signin(ctx) if not box.get("loggedIn") and not box.get("unknown") else ""
     return (
-        f'<main>{_notices(ctx)}{signin}{_console(ctx)}'
+        f'<main>{_notices(ctx)}{signin}{_console(ctx)}{_conversations(ctx)}'
         f'<div class="twoup">{_files(ctx)}{_environment(ctx)}</div>'
         f'<div class="twoup">{_ssh(ctx)}{_browsers(ctx)}</div>{_claude(ctx)}</main>'
         '<dialog id="confirm" aria-labelledby="confirm-text"><p id="confirm-text"></p>'

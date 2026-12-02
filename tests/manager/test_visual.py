@@ -125,12 +125,24 @@ def context(**overrides: object) -> dict:
             {"id": "a" * 16, "label": USER_AGENT, "created": 1762400000, "expires": 1765000000, "current": True},
             {"id": "b" * 16, "label": USER_AGENT.replace("Linux; Android 16; Pixel 9 Pro XL", "Macintosh; Intel Mac OS X 10_15_7"), "created": 1762300000, "expires": 1764900000, "current": False},
         ],
+        "conversations": {
+            "rows": [
+                {"id": "0b6f6a3e-1c2d-4e5f-8a9b-0c1d2e3f4a5b", "title": "Why the nightly backup job of the photo library fails after the share moved \u2026",
+                 "folder": "~/workspace/a-repository-with-a-long-name/and-a-deep/sub-directory", "last_active": 1762400000,
+                 "held": {"state": "asking", "question": "Resume this long conversation from a summary instead of in full? (y/n)"}},
+                {"id": "1c7a7b4f-2d3e-4f60-9b0c-1d2e3f4a5b6c", "title": "averylongtitlewithnothingtobreakatbecauseitisallonewordandkeepsgoingforever",
+                 "folder": "~/workspace", "last_active": 1762300000, "held": {"state": "running", "question": None}},
+                {"id": "2d8b8c50-3e4f-4071-8c1d-2e3f4a5b6c7d", "title": "", "folder": "", "last_active": 1762200000, "held": None},
+            ],
+            "more": 37,
+        },
     }
     ctx.update(overrides)
     return ctx
 
 
-SIGNED_OUT = {"session": False, "csrf": "", "rc": {}, "ssh": {}, "files": [], "env": [], "browsers": [], "box": {"loggedIn": True, "owned": True}}
+SIGNED_OUT = {"session": False, "csrf": "", "rc": {}, "ssh": {}, "files": [], "env": [], "browsers": [], "box": {"loggedIn": True, "owned": True},
+              "conversations": {"rows": [], "more": 0}}
 SIGNING_IN = {"active": True, "mine": True, "url": "https://claude.com/cai/oauth/authorize?code=true&client_id=" + "f" * 36 + "&state=" + "s" * 43}
 STATES = {
     "signed-out": context(**SIGNED_OUT),
@@ -249,6 +261,13 @@ def in_a_real_browser(ctx: dict, *, drive: str = "", after_upload: dict | None =
         "rc": {"state": "asking", "symbol": "?", "word": "Waiting for you", "detail": "", "question": "Enable Remote Control? (y/n)"},
         "login": {"active": False},
         "shell": {"open": True},
+        # What the page was rendered with, so nothing reloads it mid-measurement.
+        "conversations": {
+            row["id"]: {"state": row["held"]["state"], "question": row["held"]["question"],
+                        "symbol": render.conversation_status(row["held"]["state"])[0],
+                        "word": render.conversation_status(row["held"]["state"])[1]}
+            for row in ctx.get("conversations", {}).get("rows", []) if row["held"]
+        },
     }
     seen: list[tuple[str, str, dict[str, str]]] = []
     fetched: set[str] = set()

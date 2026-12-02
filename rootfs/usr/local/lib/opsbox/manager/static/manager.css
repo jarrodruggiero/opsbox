@@ -228,6 +228,14 @@ code.block {
 }
 code.block + .rowmeta { margin-top: var(--sp-2); }
 
+/* A conversation's title is words, not a path; its question takes the row's
+   whole width, under the name and the buttons. */
+.conversation .rowname { font-family: inherit; font-size: var(--fs-body); }
+.untitled { color: var(--muted); font-weight: 400; }
+.row > .callout { flex-basis: 100%; margin-top: 0; }
+.more { margin-top: var(--sp-2); font-size: var(--fs-small); }
+.more a { color: var(--accent); }
+
 /* ── buttons: one height per size, so a row of them lines up whatever each is ── */
 
 button, a.button {
@@ -385,7 +393,8 @@ button.tab[aria-selected="true"] { background: var(--panel-solid); color: var(--
 .terminal { width: 100%; height: 100%; overflow: hidden; }
 /* xterm's own stylesheet paints this black, which shows as a stripe under the
    last row. */
-#console .terminal .xterm .xterm-viewport { background-color: #0b0f11; }
+#console .terminal .xterm .xterm-viewport,
+#conversations .terminal .xterm .xterm-viewport { background-color: #0b0f11; }
 
 /* ── what happened ─────────────────────────────────────────────────────── */
 

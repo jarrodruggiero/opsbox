@@ -466,7 +466,7 @@
       var data = typed.slice(0, 1024);
       typed = typed.slice(data.length);
       sending = true;
-      post(routes.input, { data: data }).catch(function () {}).then(function () {
+      post(routes.input, Object.assign({ data: data }, routes.fields)).catch(function () {}).then(function () {
         sending = false;
         send();
       });
@@ -481,7 +481,7 @@
     term.onResize(function (size) {
       clearTimeout(resizing);
       resizing = setTimeout(function () {
-        post(routes.resize, { cols: size.cols, rows: size.rows }).catch(function () {});
+        post(routes.resize, Object.assign({ cols: size.cols, rows: size.rows }, routes.fields)).catch(function () {});
       }, 150);
     });
 
@@ -618,6 +618,86 @@
     });
   }
 
+  /* ── a held conversation's console: one at a time, under the list ─────── */
+
+  var conversationFrame = document.getElementById("conversation-frame");
+  var conversationTerms = {};
+  var shownConversation = null;
+
+  function hideConversation() {
+    if (shownConversation && conversationTerms[shownConversation]) {
+      conversationTerms[shownConversation].pane.hidden = true;
+      conversationTerms[shownConversation].terminal.disconnect();
+    }
+    shownConversation = null;
+    if (conversationFrame) { conversationFrame.hidden = true; }
+  }
+
+  // The same button again puts it away. Like the other terminals, only the one
+  // in view holds a stream.
+  function showConversation(id) {
+    var again = shownConversation === id;
+    hideConversation();
+    if (again) { return; }
+    var entry = conversationTerms[id];
+    if (!entry) {
+      var pane = document.createElement("div");
+      pane.className = "terminal";
+      conversationFrame.appendChild(pane);
+      var fields = { id: id };
+      entry = conversationTerms[id] = {
+        pane: pane,
+        terminal: makeTerminal(pane, {
+          stream: "/conversations/console?id=" + encodeURIComponent(id),
+          input: "/conversations/input",
+          resize: "/conversations/resize",
+          fields: fields
+        }, { onEnd: function () { if (shownConversation === id) { hideConversation(); } } })
+      };
+    }
+    conversationFrame.hidden = false;
+    entry.pane.hidden = false;
+    shownConversation = id;
+    entry.terminal.fit();
+    entry.terminal.connect();
+    entry.terminal.term.focus();
+  }
+
+  if (conversationFrame && window.Terminal) {
+    document.addEventListener("click", function (event) {
+      var button = event.target.closest("[data-console]");
+      if (button) { showConversation(button.dataset.console); }
+    });
+    window.addEventListener("resize", function () {
+      if (shownConversation) { conversationTerms[shownConversation].terminal.fit(); }
+    });
+    document.addEventListener("visibilitychange", function () {
+      if (!shownConversation) { return; }
+      var shown = conversationTerms[shownConversation].terminal;
+      if (document.hidden) { shown.disconnect(); } else { shown.connect(); }
+    });
+  }
+
+  // Each listed conversation's state. One opened or ended elsewhere (/exit in
+  // the app, another browser) changes which buttons the row needs: a reload.
+  function applyConversations(held) {
+    var changed = false;
+    document.querySelectorAll("li[data-conversation]").forEach(function (row) {
+      var now = held[row.dataset.conversation];
+      var badge = row.querySelector("[data-conversation-status]");
+      if (Boolean(now) !== Boolean(badge)) { changed = true; return; }
+      if (!now) { return; }
+      badge.className = "status state-" + now.state;
+      badge.querySelector(".symbol").textContent = now.symbol;
+      badge.querySelector(".word").textContent = now.word;
+      var asking = row.querySelector("[data-conversation-question]");
+      asking.hidden = !now.question;
+      asking.querySelector("p").textContent = now.question || "";
+      asking.querySelectorAll('input[name="question"]').forEach(function (field) { field.value = now.question || ""; });
+    });
+    return changed;
+  }
+
   /* ── keeping the state current, without a reload ───────────────────────── */
 
   function apply(status) {
@@ -637,6 +717,9 @@
       form.hidden = form.dataset.show.split(" ").indexOf(rc.state) < 0;
     });
     reconnect(status);
+    // Only a status that lists them can say one changed: reloading on a status
+    // without the list would reload for ever.
+    if (status.conversations && applyConversations(status.conversations) && !dialog.open) { location.reload(); return; }
     // "Couldn't tell" isn't a change: reloading on one failed check would lose
     // whatever is half typed.
     var signedIn = status.box.loggedIn ? "1" : "0";
