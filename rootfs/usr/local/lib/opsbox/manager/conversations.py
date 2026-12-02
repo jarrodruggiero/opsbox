@@ -40,6 +40,8 @@ class Conversation:
 
     id: str
     title: str
+    # The person's most recent prompt, when it isn't already the title.
+    last_prompt: str | None
     cwd: str | None
     started_in: str | None
     last_active: float
@@ -51,9 +53,12 @@ class _Progress:
 
     inode: int
     offset: int = 0
+    custom_title: str | None = None
     ai_title: str | None = None
     last_prompt: str | None = None
-    first_message: str | None = None
+    first_prompt: str | None = None
+    first_command: str | None = None
+    newest_prompt: str | None = None
     first_cwd: str | None = None
     cwd: str | None = None
     newest: float | None = None
@@ -69,6 +74,53 @@ def short_title(text: str) -> str:
     if len(result) > TITLE_LENGTH:
         return result[: TITLE_LENGTH - 1].rstrip() + "\u2026"
     return result
+
+
+# What Claude Code wraps around a prompt as context, rather than anything the
+# person typed: the file open in their editor, a selection, a reminder, a
+# command's output. Removed, with what they hold, before a prompt becomes a title.
+_ADDED = ("ide_opened_file", "ide_selection", "system-reminder", "local-command-stdout",
+          "local-command-stderr", "local-command-caveat", "command-message", "bash-input",
+          "bash-stdout", "bash-stderr", "task-notification", "user-memory-input")
+_ADDED_CLOSED = re.compile(r"<(" + "|".join(_ADDED) + r")>.*?</\1>", re.DOTALL)
+# One left open (cut short, or longer than what's read) runs to the end.
+_ADDED_OPEN = re.compile(r"<(?:" + "|".join(_ADDED) + r")>.*", re.DOTALL)
+_COMMAND_NAME = re.compile(r"<command-name>\s*(.*?)\s*</command-name>", re.DOTALL)
+_COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.DOTALL)
+# A slash command typed as plain text, as the app sends one: "/model", not "/Users/me".
+_TYPED_COMMAND = re.compile(r"/[a-z][a-z0-9:_-]*(?:\s|$)")
+
+# How much of one message is looked at for a title: a prompt can paste in a whole log.
+PROMPT_SCAN = 256 * 1024
+
+
+def _prompt(content: object) -> tuple[str, bool] | None:
+    """What the person typed in one message, and whether it was a slash command; None if it holds no prompt.
+
+    Content is either text or a list of blocks. A list with a tool result in it
+    is Claude's tool coming back, not the person; an image on its own has no words.
+    """
+    if isinstance(content, str):
+        text = content
+    elif isinstance(content, list):
+        if any(isinstance(block, dict) and block.get("type") == "tool_result" for block in content):
+            return None
+        text = "\n".join(
+            block["text"] for block in content
+            if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
+        )
+    else:
+        return None
+    text = text[:PROMPT_SCAN]
+    if name := _COMMAND_NAME.search(text):
+        args = _COMMAND_ARGS.search(text)
+        command = short_title(f"{name.group(1)} {args.group(1) if args else ''}")
+        return (command, True) if command else None
+    text = short_title(_ADDED_OPEN.sub("", _ADDED_CLOSED.sub("", text)))
+    # Claude Code's own notes, written as if the person had typed them.
+    if not text or text.startswith(("Caveat:", "[Request interrupted")):
+        return None
+    return text, bool(_TYPED_COMMAND.match(text))
 
 
 def _timestamp(value: object) -> float | None:
@@ -102,6 +154,12 @@ def _apply(progress: _Progress, entry: object) -> None:
         if progress.newest is None or ts > progress.newest:
             progress.newest = ts
 
+    # A name the person gave it, with /rename or in the app: the newest wins.
+    if kind == "custom-title":
+        title_val = entry.get("customTitle")
+        if isinstance(title_val, str) and title_val:
+            progress.custom_title = short_title(title_val)
+
     # Claude renames a conversation as it goes on: the newest name wins.
     if kind == "ai-title":
         title_val = entry.get("aiTitle")
@@ -110,32 +168,46 @@ def _apply(progress: _Progress, entry: object) -> None:
 
     if kind == "last-prompt":
         prompt_val = entry.get("lastPrompt")
-        if isinstance(prompt_val, str) and prompt_val:
-            progress.last_prompt = short_title(prompt_val)
+        if isinstance(prompt_val, str) and (found := _prompt(prompt_val)):
+            progress.last_prompt = found[0]
 
     # A transcript with no messages at all was never a conversation.
     if kind in ("user", "assistant"):
         progress.has_messages = True
 
-    # What the person first typed: not a command's output (isMeta), a
-    # subagent's (isSidechain), or a tool result (a list of blocks).
-    if (progress.first_message is None
-            and kind == "user"
-            and entry.get("isSidechain") is not True
-            and entry.get("isMeta") is not True):
+    # What the person typed: not Claude Code's own messages (isMeta), a
+    # subagent's (isSidechain), or a tool result.
+    if kind == "user" and entry.get("isSidechain") is not True and entry.get("isMeta") is not True:
         msg = entry.get("message")
-        if isinstance(msg, dict):
-            content = msg.get("content")
-            if isinstance(content, str) and content:
-                progress.first_message = short_title(content)
+        found = _prompt(msg.get("content")) if isinstance(msg, dict) else None
+        if found is not None:
+            text, command = found
+            if command:
+                progress.first_command = progress.first_command or text
+            else:
+                progress.first_prompt = progress.first_prompt or text
+                progress.newest_prompt = text
 
 
 def _title(progress: _Progress) -> str:
-    """The best title the transcript offers: Claude's own, the last prompt, the first message, or nothing."""
-    for source in (progress.ai_title, progress.last_prompt, progress.first_message):
-        if source is not None:
-            return short_title(source)
+    """The best title the transcript offers, or nothing.
+
+    In order: the person's own name for it, Claude's, then the first thing they
+    asked, which says what it's about better than the last ("yes, go ahead").
+    Conversations the app starts through Remote Control have no title from
+    Claude here: the app keeps those on Anthropic's servers.
+    """
+    for source in (progress.custom_title, progress.ai_title, progress.first_prompt,
+                   progress.last_prompt, progress.first_command):
+        if source:
+            return source
     return ""
+
+
+def _last_prompt(progress: _Progress, title: str) -> str | None:
+    """The person's most recent prompt, unless the title already says it."""
+    last = progress.newest_prompt or progress.last_prompt
+    return last if last and last != title else None
 
 
 class Index:
@@ -206,9 +278,11 @@ class Index:
         self._progress[path] = progress
         if not progress.has_messages:
             return None
+        title = _title(progress)
         return Conversation(
             id=path.stem,
-            title=_title(progress),
+            title=title,
+            last_prompt=_last_prompt(progress, title),
             cwd=progress.cwd,
             started_in=progress.first_cwd,
             last_active=progress.newest if progress.newest is not None else info.st_mtime,
