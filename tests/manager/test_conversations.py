@@ -6,6 +6,7 @@ import json
 import os
 import pathlib
 import threading
+import time
 
 from opsbox.manager import conversations
 from opsbox.manager.conversations import TITLE_LENGTH, Index, short_title
@@ -92,6 +93,26 @@ def test_prompts_in_blocks_and_wrappers(tmp_path: pathlib.Path) -> None:
     conversation, = index.refresh()
     assert conversation.title == "fix the login page"
     assert conversation.last_prompt == "and the tests"
+
+
+def test_a_wrapper_ends_only_at_its_own_closing_tag(tmp_path: pathlib.Path) -> None:
+    """Another wrapper's closing tag inside it isn't its end, and one with no opening is dropped on its own."""
+    folder = tmp_path / "projects" / "-home"
+    write(folder / f"{A}.jsonl", user("<ide_selection>x</system-reminder>y</ide_selection>the prompt"))
+    write(folder / f"{B}.jsonl", user("</system-reminder>hello there"))
+    titles = {c.id: c.title for c in Index(tmp_path / "projects").refresh()}
+    assert titles == {A: "the prompt", B: "hello there"}
+
+
+def test_a_paste_full_of_unclosed_tags_is_read_in_one_pass(tmp_path: pathlib.Path) -> None:
+    """A pattern that ran to each tag's end took 20 s on this: the index, and the page, waited for it."""
+    projects = tmp_path / "projects"
+    write(projects / "-home" / f"{A}.jsonl", user("the real question"),
+          user("<system-reminder>" * 9000 + "</ide_selection>" * 9000), user("<command-name>" * 18000))
+    started = time.monotonic()
+    conversation, = Index(projects).refresh()
+    assert time.monotonic() - started < 2
+    assert conversation.title == "the real question"
 
 
 def test_slash_commands_are_not_first_prompts(tmp_path: pathlib.Path) -> None:

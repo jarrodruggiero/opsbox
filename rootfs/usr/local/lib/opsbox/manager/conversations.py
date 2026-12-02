@@ -82,16 +82,44 @@ def short_title(text: str) -> str:
 _ADDED = ("ide_opened_file", "ide_selection", "system-reminder", "local-command-stdout",
           "local-command-stderr", "local-command-caveat", "command-message", "bash-input",
           "bash-stdout", "bash-stderr", "task-notification", "user-memory-input")
-_ADDED_CLOSED = re.compile(r"<(" + "|".join(_ADDED) + r")>.*?</\1>", re.DOTALL)
-# One left open (cut short, or longer than what's read) runs to the end.
-_ADDED_OPEN = re.compile(r"<(?:" + "|".join(_ADDED) + r")>.*", re.DOTALL)
-_COMMAND_NAME = re.compile(r"<command-name>\s*(.*?)\s*</command-name>", re.DOTALL)
-_COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.DOTALL)
+# Found tag by tag in one pass, not with a pattern that runs to each tag's end:
+# a prompt can be a paste with thousands of tags never closed, and that pattern
+# took seconds for each.
+_ADDED_TAG = re.compile(r"<(/?)(" + "|".join(_ADDED) + r")>")
 # A slash command typed as plain text, as the app sends one: "/model", not "/Users/me".
 _TYPED_COMMAND = re.compile(r"/[a-z][a-z0-9:_-]*(?:\s|$)")
 
 # How much of one message is looked at for a title: a prompt can paste in a whole log.
 PROMPT_SCAN = 256 * 1024
+
+
+def _without_added(text: str) -> str:
+    """*text* without what Claude Code wrapped around it. A wrapper left open (cut short, or past what's read) runs to the end."""
+    kept: list[str] = []
+    inside = None
+    start = 0
+    for tag in _ADDED_TAG.finditer(text):
+        closing, name = tag.group(1), tag.group(2)
+        if inside is None:
+            kept.append(text[start:tag.start()])
+            start = tag.end()
+            if not closing:
+                inside = name
+        elif closing and name == inside:
+            inside = None
+            start = tag.end()
+    if inside is None:
+        kept.append(text[start:])
+    return "".join(kept)
+
+
+def _between(text: str, opening: str, closing: str) -> str | None:
+    """What's between the first *opening* and the *closing* after it, or None."""
+    begin = text.find(opening)
+    if begin < 0:
+        return None
+    end = text.find(closing, begin + len(opening))
+    return text[begin + len(opening):end] if end >= 0 else None
 
 
 def _prompt(content: object) -> tuple[str, bool] | None:
@@ -112,11 +140,10 @@ def _prompt(content: object) -> tuple[str, bool] | None:
     else:
         return None
     text = text[:PROMPT_SCAN]
-    if name := _COMMAND_NAME.search(text):
-        args = _COMMAND_ARGS.search(text)
-        command = short_title(f"{name.group(1)} {args.group(1) if args else ''}")
+    if (name := _between(text, "<command-name>", "</command-name>")) is not None:
+        command = short_title(f"{name} {_between(text, '<command-args>', '</command-args>') or ''}")
         return (command, True) if command else None
-    text = short_title(_ADDED_OPEN.sub("", _ADDED_CLOSED.sub("", text)))
+    text = short_title(_without_added(text))
     # Claude Code's own notes, written as if the person had typed them.
     if not text or text.startswith(("Caveat:", "[Request interrupted")):
         return None
