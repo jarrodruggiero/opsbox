@@ -228,11 +228,9 @@ code.block {
 }
 code.block + .rowmeta { margin-top: var(--sp-2); }
 
-/* A conversation's title is words, not a path; its question takes the row's
-   whole width, under the name and the buttons. */
+/* A conversation's title is words, not a path. */
 .conversation .rowname { font-family: inherit; font-size: var(--fs-body); }
 .untitled { color: var(--muted); font-weight: 400; }
-.row > .callout { flex-basis: 100%; margin-top: 0; }
 .more { margin-top: var(--sp-2); font-size: var(--fs-small); }
 .more a { color: var(--accent); }
 

@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -74,8 +75,8 @@ def parent(pid: int) -> int | None:
         return None
 
 
-def serving(rc_pid: int, *, claude: str | None = None, parent_of: Callable[[int], int | None] = parent) -> list[str] | None:
-    """The conversations Remote Control's session processes hold now; None if that can't be told."""
+def _running(claude: str | None) -> list[tuple[int, str]] | None:
+    """Every Claude Code session running on the box, as (pid, conversation id); None if that can't be told."""
     try:
         done = subprocess.run(
             [claude or claude_cli.CLAUDE, "agents", "--json"],
@@ -84,21 +85,36 @@ def serving(rc_pid: int, *, claude: str | None = None, parent_of: Callable[[int]
         if done.returncode != 0:
             return None
         listed = json.loads(done.stdout)
-    except (OSError, subprocess.SubprocessError, ValueError):
+    except (OSError, subprocess.SubprocessError, ValueError, RecursionError):
         return None
     if not isinstance(listed, list):
         return None
-    found = set()
-    for entry in listed:
-        if not isinstance(entry, dict):
-            continue
-        pid, conversation_id = entry.get("pid"), entry.get("sessionId")
-        # Its own children only: the conversations the manager holds open are
-        # its children, not Remote Control's, and reopen anyway.
-        if isinstance(pid, int) and isinstance(conversation_id, str) and CONVERSATION_ID.fullmatch(conversation_id) \
-                and parent_of(pid) == rc_pid:
-            found.add(conversation_id)
-    return sorted(found)
+    return [
+        (entry["pid"], entry["sessionId"])
+        for entry in listed
+        if isinstance(entry, dict) and isinstance(entry.get("pid"), int)
+        and isinstance(entry.get("sessionId"), str) and CONVERSATION_ID.fullmatch(entry["sessionId"])
+    ]
+
+
+def serving(rc_pid: int, *, claude: str | None = None, parent_of: Callable[[int], int | None] = parent) -> list[str] | None:
+    """The conversations Remote Control's session processes hold now; None if that can't be told."""
+    running = _running(claude)
+    if running is None:
+        return None
+    # Its own children only: the conversations the manager holds open are
+    # its children, not Remote Control's, and reopen anyway.
+    return sorted({conversation_id for pid, conversation_id in running if parent_of(pid) == rc_pid})
+
+
+def live(*, claude: str | None = None) -> set[str] | None:
+    """Every conversation some process is running now, Remote Control's, a shell's or the manager's; None if unknown.
+
+    Two processes appending to one transcript would interleave it, so a
+    conversation running anywhere isn't opened again.
+    """
+    running = _running(claude)
+    return None if running is None else {conversation_id for _pid, conversation_id in running}
 
 
 class Served:
@@ -118,25 +134,35 @@ class Served:
         """The conversations in the last note; none if there isn't a readable one."""
         try:
             data = json.loads(self.path.read_text())
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return []
         ids = data.get("open") if isinstance(data, dict) else None
         if not isinstance(ids, list):
             return []
         return [i for i in ids if isinstance(i, str) and CONVERSATION_ID.fullmatch(i)]
 
+    def clear(self, now: float | None = None) -> None:
+        """Note nothing: once the noted ones are open, resumed.py keeps them, and a
+        later start mustn't reopen any the person has closed since."""
+        _write_private(self.path, json.dumps({"at": time.time() if now is None else now, "open": []}))
+
     def record(self, now: float | None = None) -> bool:
         """Note what Remote Control serves now; False, keeping the last note, when it can't be told."""
         status = self.rc.status()
         now = time.time() if now is None else now
         # Not running means nothing can be told, and that's not the same as
-        # serving nothing.
-        if status.get("state") not in ("running", "asking") or not status.get("pid"):
+        # serving nothing. Waiting at a question, it serves nothing either.
+        if status.get("state") != "running" or not status.get("pid"):
             return False
         if now - (status.get("started_at") or now) < self.settle:
             return False
         ids = serving(status["pid"], claude=self.claude, parent_of=self.parent_of)
         if ids is None:
+            return False
+        # Restarted while claude was asked, its children went with it: that
+        # empty answer isn't one.
+        after = self.rc.status()
+        if (after.get("pid"), after.get("started_at")) != (status["pid"], status.get("started_at")):
             return False
         _write_private(self.path, json.dumps({"at": now, "open": ids}))
         return True
@@ -145,7 +171,12 @@ class Served:
         """Note what's served every EVERY seconds, until stop()."""
         def loop() -> None:
             while not self._stop.wait(self.every):
-                self.record()
+                try:
+                    self.record()
+                except OSError as failed:
+                    # A full or read-only volume: try again next time, rather
+                    # than let this thread end and note nothing from then on.
+                    print(f"opsbox-manager: couldn't note what Remote Control serves: {failed}", file=sys.stderr, flush=True)
         threading.Thread(target=loop, daemon=True).start()
 
     def stop(self) -> None:

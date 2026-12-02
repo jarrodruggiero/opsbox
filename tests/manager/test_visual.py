@@ -129,9 +129,9 @@ def context(**overrides: object) -> dict:
             "rows": [
                 {"id": "0b6f6a3e-1c2d-4e5f-8a9b-0c1d2e3f4a5b", "title": "Why the nightly backup job of the photo library fails after the share moved \u2026",
                  "folder": "~/workspace/a-repository-with-a-long-name/and-a-deep/sub-directory", "last_active": 1762400000,
-                 "held": {"state": "asking", "question": "Resume this long conversation from a summary instead of in full? (y/n)"}},
+                 "held": {"state": "backing-off"}},
                 {"id": "1c7a7b4f-2d3e-4f60-9b0c-1d2e3f4a5b6c", "title": "averylongtitlewithnothingtobreakatbecauseitisallonewordandkeepsgoingforever",
-                 "folder": "~/workspace", "last_active": 1762300000, "held": {"state": "running", "question": None}},
+                 "folder": "~/workspace", "last_active": 1762300000, "held": {"state": "running"}},
                 {"id": "2d8b8c50-3e4f-4071-8c1d-2e3f4a5b6c7d", "title": "", "folder": "", "last_active": 1762200000, "held": None},
             ],
             "more": 37,
@@ -263,7 +263,7 @@ def in_a_real_browser(ctx: dict, *, drive: str = "", after_upload: dict | None =
         "shell": {"open": True},
         # What the page was rendered with, so nothing reloads it mid-measurement.
         "conversations": {
-            row["id"]: {"state": row["held"]["state"], "question": row["held"]["question"],
+            row["id"]: {"state": row["held"]["state"],
                         "symbol": render.conversation_status(row["held"]["state"])[0],
                         "word": render.conversation_status(row["held"]["state"])[1]}
             for row in ctx.get("conversations", {}).get("rows", []) if row["held"]

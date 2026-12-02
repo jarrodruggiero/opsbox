@@ -7,6 +7,7 @@ import os
 import pathlib
 import threading
 
+from opsbox.manager import conversations
 from opsbox.manager.conversations import TITLE_LENGTH, Index, short_title
 
 A = "0b6f6a3e-1c2d-4e5f-8a9b-0c1d2e3f4a5b"
@@ -103,8 +104,8 @@ def test_first_message_skips_meta_sidechain_and_blocks(tmp_path: pathlib.Path) -
     assert convs[0].title == "real one"
 
 
-def test_newest_timestamp_and_cwd_and_remote(tmp_path: pathlib.Path) -> None:
-    """Newest timestamp wins for last_active; cwd is from newest line; remote from last bridge-session."""
+def test_newest_timestamp_and_cwd_and_start(tmp_path: pathlib.Path) -> None:
+    """The largest timestamp is last_active; cwd is the newest line's; started_in the first line's."""
     projects = tmp_path / "projects"
     folder = projects / "-home"
     write(
@@ -113,8 +114,6 @@ def test_newest_timestamp_and_cwd_and_remote(tmp_path: pathlib.Path) -> None:
         {"type": "assistant", "timestamp": "2026-11-20T05:00:00Z", "cwd": "/home/opsbox/workspace/home",
          "message": {"role": "assistant", "content": "done"}},
         user("b", when="2026-11-20T04:00:00Z", cwd="/home/opsbox/workspace/other"),
-        {"type": "bridge-session", "sessionId": A, "bridgeSessionId": "cse_first"},
-        {"type": "bridge-session", "sessionId": A, "bridgeSessionId": "cse_second"},
     )
     convs = Index(projects).refresh()
     assert len(convs) == 1
@@ -122,7 +121,6 @@ def test_newest_timestamp_and_cwd_and_remote(tmp_path: pathlib.Path) -> None:
     assert c.last_active == datetime.datetime(2026, 11, 20, 5, tzinfo=datetime.timezone.utc).timestamp()
     assert c.cwd == "/home/opsbox/workspace/other"
     assert c.started_in == "/home/opsbox/workspace"
-    assert c.remote == "cse_second"
 
 
 def test_no_timestamp_falls_back_to_mtime(tmp_path: pathlib.Path) -> None:
@@ -325,3 +323,44 @@ def test_fifo_is_never_opened(tmp_path: pathlib.Path) -> None:
     worker.join(timeout=5)
     assert not worker.is_alive(), "refresh blocked on the FIFO"
     assert [c.id for c in result[0]] == [A]
+
+
+def test_deeply_nested_json_is_skipped(tmp_path: pathlib.Path) -> None:
+    """A line nested past Python's recursion limit is a bad line like any other, not a crash."""
+    projects = tmp_path / "projects"
+    path = write(projects / "-home" / f"{A}.jsonl", raw=b"[" * 100000 + b"]" * 100000 + b"\n")
+    write(path, user("survivor"))
+    assert [c.title for c in Index(projects).refresh()] == ["survivor"]
+
+
+def test_half_a_character_never_reaches_the_page(tmp_path: pathlib.Path) -> None:
+    """A lone surrogate is valid JSON and can't be encoded: it's replaced, so the page still renders."""
+    projects = tmp_path / "projects"
+    write(projects / "-home" / f"{A}.jsonl", user("x"), raw=b'{"type": "ai-title", "aiTitle": "cut \\ud83d"}\n')
+    title = Index(projects).refresh()[0].title
+    title.encode("utf-8")
+    assert title == "cut ?"
+
+
+def test_an_over_long_line_is_skipped_even_across_reads(tmp_path: pathlib.Path, monkeypatch) -> None:
+    """Too long to read, a line is passed over to its end, whether that comes now or on a later refresh."""
+    monkeypatch.setattr(conversations, "MAX_LINE", 256)
+    projects = tmp_path / "projects"
+    path = write(projects / "-home" / f"{A}.jsonl", user("one"))
+    index = Index(projects)
+    assert [c.title for c in index.refresh()] == ["one"]
+    write(path, raw=b'{"type": "ai-title", "aiTitle": "' + b"x" * 600)
+    assert [c.title for c in index.refresh()] == ["one"]
+    assert index._progress[path].offset == path.stat().st_size, "the long line's start is passed over, not read again"
+    write(path, raw=b"y" * 300 + b'"}\n')
+    write(path, {"type": "ai-title", "aiTitle": "after"})
+    assert [c.title for c in index.refresh()] == ["after"]
+
+
+def test_titles_are_kept_short(tmp_path: pathlib.Path) -> None:
+    """Only the cut title is held, not a whole first message, for every transcript on the box."""
+    projects = tmp_path / "projects"
+    path = write(projects / "-home" / f"{A}.jsonl", user("w " * 50000))
+    index = Index(projects)
+    index.refresh()
+    assert len(index._progress[path].first_message) == TITLE_LENGTH

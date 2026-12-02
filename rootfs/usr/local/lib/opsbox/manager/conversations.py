@@ -9,8 +9,7 @@ skipped rather than trusted.
 Transcripts grow to megabytes and the page asks every few seconds, so the
 index remembers how far it read each file and reads only what was added.
 Nothing here writes a transcript, and nothing leaves this module but a
-conversation's title, folder, times and claude.ai session id: the page never
-shows what was said.
+conversation's title, folders and time: the page never shows what was said.
 """
 from __future__ import annotations
 
@@ -30,6 +29,10 @@ CONVERSATION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[
 # How long a title the page shows, in characters, before it's cut with an ellipsis.
 TITLE_LENGTH = 80
 
+# The longest line read. Longer is a big tool result, with nothing in it the
+# index wants, and reading it would hold it all in memory.
+MAX_LINE = 4 * 1048576
+
 
 @dataclass(frozen=True)
 class Conversation:
@@ -40,7 +43,6 @@ class Conversation:
     cwd: str | None
     started_in: str | None
     last_active: float
-    remote: str | None
 
 
 @dataclass
@@ -55,12 +57,14 @@ class _Progress:
     first_cwd: str | None = None
     cwd: str | None = None
     newest: float | None = None
-    remote: str | None = None
     has_messages: bool = False
+    skipping: bool = False
 
 
 def short_title(text: str) -> str:
     """*text* on one line, cut to TITLE_LENGTH characters with an ellipsis."""
+    # Valid JSON can hold half a character (a lone surrogate), which no page can be encoded with.
+    text = text.encode("utf-8", "replace").decode("utf-8")
     result = re.sub(r"\s+", " ", text).strip()
     if len(result) > TITLE_LENGTH:
         return result[: TITLE_LENGTH - 1].rstrip() + "\u2026"
@@ -102,18 +106,12 @@ def _apply(progress: _Progress, entry: object) -> None:
     if kind == "ai-title":
         title_val = entry.get("aiTitle")
         if isinstance(title_val, str) and title_val:
-            progress.ai_title = title_val
+            progress.ai_title = short_title(title_val)
 
     if kind == "last-prompt":
         prompt_val = entry.get("lastPrompt")
         if isinstance(prompt_val, str) and prompt_val:
-            progress.last_prompt = prompt_val
-
-    # The claude.ai session it was last attached to.
-    if kind == "bridge-session":
-        bridge_val = entry.get("bridgeSessionId")
-        if isinstance(bridge_val, str) and bridge_val:
-            progress.remote = bridge_val
+            progress.last_prompt = short_title(prompt_val)
 
     # A transcript with no messages at all was never a conversation.
     if kind in ("user", "assistant"):
@@ -129,7 +127,7 @@ def _apply(progress: _Progress, entry: object) -> None:
         if isinstance(msg, dict):
             content = msg.get("content")
             if isinstance(content, str) and content:
-                progress.first_message = content
+                progress.first_message = short_title(content)
 
 
 def _title(progress: _Progress) -> str:
@@ -214,7 +212,6 @@ class Index:
             cwd=progress.cwd,
             started_in=progress.first_cwd,
             last_active=progress.newest if progress.newest is not None else info.st_mtime,
-            remote=progress.remote,
         )
 
     def _read_more(self, path: Path, progress: _Progress) -> bool:
@@ -229,15 +226,24 @@ class Index:
             if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
                 return False
             file.seek(progress.offset)
-            # Line by line, so a long transcript is never in memory whole. A
-            # line with no newline is still being written: it's read next time.
-            for line in file:
+            # Line by line, so a long transcript is never in memory whole.
+            while line := file.readline(MAX_LINE):
                 if not line.endswith(b"\n"):
-                    break
+                    # Still being written: read it next time. Unless it's too
+                    # long to read, which is skipped to its end, now or later.
+                    if not progress.skipping and len(line) < MAX_LINE:
+                        break
+                    progress.offset += len(line)
+                    progress.skipping = True
+                    continue
                 progress.offset += len(line)
+                if progress.skipping:
+                    progress.skipping = False
+                    continue
                 try:
                     entry = json.loads(line)
-                except ValueError:
+                except (ValueError, RecursionError):
+                    # RecursionError: JSON nested a thousand deep.
                     continue
                 _apply(progress, entry)
         return True

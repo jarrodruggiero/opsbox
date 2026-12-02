@@ -199,9 +199,18 @@ def cmd_resume_remote_control(conversation: str) -> int:
     Prints which conversation it resumed and where, appends the same to
     FAKE_CLAUDE_LOG if set, then sleeps until killed. If FAKE_RESUME_EXIT is
     set, it exits with that status after FAKE_RESUME_AFTER seconds (default 0.2),
-    as /exit from the app does with 0.
+    as /exit from the app does with 0. FAKE_RESUME_TERM_EXIT makes SIGTERM
+    exit with that status.
     """
+    term_exit = os.environ.get("FAKE_RESUME_TERM_EXIT")
+    if term_exit is not None:
+        # Ending cleanly on SIGTERM, as the real one may: then only the
+        # supervisor knows it was a restart rather than /exit.
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(int(term_exit)))
     print(f"Resumed {conversation} in {os.getcwd()}", flush=True)
+    says = os.environ.get("FAKE_RESUME_SAYS")
+    if says is not None:
+        print(says, end="", flush=True)
     log = os.environ.get("FAKE_CLAUDE_LOG")
     if log:
         with open(log, "a") as f:

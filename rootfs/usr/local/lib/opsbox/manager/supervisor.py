@@ -154,7 +154,9 @@ class RemoteControl:
     The same loop holds a conversation open for the Claude app: *command*
     replaces what follows `claude`, *name* is what the notes call it, and with
     *on_end* set, an exit with status 0 is the conversation ending (/exit from
-    the app), so it calls on_end instead of starting it again.
+    the app), so it calls on_end instead of starting it again. With *questions*
+    off it never reads a yes-or-no question from the output: a conversation's
+    own prompts are menus, and its text could end in "(y/n)" and pose as one.
     """
 
     def __init__(
@@ -172,8 +174,10 @@ class RemoteControl:
         command: list[str] | None = None,
         name: str = "Remote Control",
         on_end: Callable[[], None] | None = None,
+        questions: bool = True,
     ) -> None:
         self.console = console
+        self.questions = questions
         self.command = command
         self.name = name
         self.on_end = on_end
@@ -209,6 +213,12 @@ class RemoteControl:
                 self._thread = threading.Thread(target=self._loop, daemon=True)
                 self._thread.start()
             self._wake.set()
+
+    @property
+    def active(self) -> bool:
+        """Whether it's meant to be running: started, and not stopped or ended since."""
+        with self._lock:
+            return self._want
 
     def stop(self) -> None:
         """Stop the loop and terminate the current process.
@@ -386,7 +396,7 @@ class RemoteControl:
                 window = window[-4096:]
                 # No note here, unlike every other state: it would land in the
                 # middle of the prompt the person is about to type at.
-                question = pending_question(window)
+                question = pending_question(window) if self.questions else None
                 with self._lock:
                     if question != self.question:
                         self.question = question
