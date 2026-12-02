@@ -9,9 +9,9 @@ import sys
 import subprocess
 import tempfile
 import threading
-import time
 import traceback
 from pathlib import Path
+from time import monotonic
 
 from .keys import Refused, read_env_file
 from .sessions import _write_private
@@ -19,6 +19,8 @@ from .sessions import _write_private
 CODEX = "/opt/codex/bin/codex"
 DEVICE_URL = "https://auth.openai.com/codex/device"
 AUTH_CLAIMS = "https://api.openai.com/auth"
+DEVICE_CODE_LIFETIME = 15 * 60
+CACHE_WRITE_GRACE = 60
 
 
 def env(home: Path, extra: dict | None = None) -> dict:
@@ -56,22 +58,29 @@ class LoginFlow:
         self.auth_path = home / "auth.json"
         self.binary = binary
         self.process = None
-        self.messages: queue.Queue[dict | None] = queue.Queue()
+        self.replies: queue.Queue[dict | None] = queue.Queue()
+        self.completions: queue.Queue[tuple[float, dict] | None] = queue.Queue()
         self.login_id = None
-        self.expires = time.monotonic() + 900
-        self.completed = False
+        self.expires = monotonic() + DEVICE_CODE_LIFETIME
+        self.approved_at: float | None = None
         self.output_closed = False
 
     def _read(self, stdout) -> None:
         try:
             for line in stdout:
                 message = json.loads(line)
-                if isinstance(message, dict):
-                    self.messages.put(message)
+                if not isinstance(message, dict):
+                    continue
+                if message.get("method") == "account/login/completed" and isinstance(params := message.get("params"), dict):
+                    # The grace period starts at approval, even if Finish is clicked much later.
+                    self.completions.put((monotonic(), params))
+                elif "id" in message:
+                    self.replies.put(message)
         except (OSError, ValueError):
             pass
         finally:
-            self.messages.put(None)
+            self.replies.put(None)
+            self.completions.put(None)
 
     def _send(self, method: str, params: dict | None = None, request_id: int | None = None) -> None:
         message = {"method": method}
@@ -83,9 +92,9 @@ class LoginFlow:
         self.process.stdin.flush()
 
     def _reply(self, request_id: int) -> dict:
-        deadline = time.monotonic() + 12
-        while time.monotonic() < deadline:
-            message = self.messages.get(timeout=max(0, deadline - time.monotonic()))
+        deadline = monotonic() + 12
+        while monotonic() < deadline:
+            message = self.replies.get(timeout=max(0, deadline - monotonic()))
             if message is None:
                 break
             if message.get("id") == request_id:
@@ -122,22 +131,24 @@ class LoginFlow:
         """Return a verified identity, or None while confirmation or its cache is pending."""
         while True:
             try:
-                message = self.messages.get_nowait()
+                completion = self.completions.get_nowait()
             except queue.Empty:
                 break
-            if message is None:
+            if completion is None:
                 self.output_closed = True
                 break
-            params = message.get("params")
-            if (message.get("method") == "account/login/completed" and isinstance(params, dict)
-                    and params.get("loginId") == self.login_id):
+            received_at, params = completion
+            if params.get("loginId") == self.login_id and self.approved_at is None and received_at < self.expires:
                 if params.get("success") is not True:
                     raise ValueError("OpenAI couldn't approve this device code. Start sign-in again.")
-                self.completed = True
-        if time.monotonic() >= self.expires:
+                self.approved_at = received_at
+        if self.approved_at is not None:
+            if account := identity(self.auth_path):
+                return account
+            if monotonic() >= self.approved_at + CACHE_WRITE_GRACE:
+                raise ValueError("OpenAI approved your sign-in, but Codex couldn't save it. Start sign-in again.")
+        elif monotonic() >= self.expires:
             raise ValueError("The Codex device code expired. Start sign-in again.")
-        if self.completed and (account := identity(self.auth_path)):
-            return account
         if self.output_closed:
             raise ValueError("Codex device sign-in ended before the account was ready. Start sign-in again.")
         return None

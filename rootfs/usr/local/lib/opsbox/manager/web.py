@@ -328,7 +328,7 @@ class Manager:
     def codex_login(self, actor: str | None) -> dict:
         with self.lock:
             mine = self.codex_flow is not None and _same(actor or "", self.codex_actor or "")
-            return {"active": self.codex_flow is not None, "mine": mine,
+            return {"active": self.codex_flow is not None, "mine": mine, "first_setup": self.codex_owner() is None,
                     "prompt": self.codex_prompt if mine else None, "proved": mine and self.codex_proof is not None}
 
     def start_codex(self, actor: str, upgrade: str | None = None) -> None:
@@ -357,7 +357,9 @@ class Manager:
             except (OSError, ValueError):
                 self._clear_codex()
                 raise
-            self.codex_timer = threading.Timer(900, self._expire_codex, args=(flow,))
+            # A code approved just before expiry still gets the full cache-write grace period.
+            self.codex_timer = threading.Timer(codex.DEVICE_CODE_LIFETIME + codex.CACHE_WRITE_GRACE,
+                                               self._expire_codex, args=(flow,))
             self.codex_timer.daemon = True
             self.codex_timer.start()
 
@@ -386,6 +388,8 @@ class Manager:
                 self._clear_codex()
                 raise
             if proof is None:
+                if self.codex_flow.approved_at is not None:
+                    raise ValueError("OpenAI approved your sign-in. Codex is still saving it. Try again in a moment.")
                 raise ValueError("Waiting for OpenAI to confirm your sign-in. Once it’s approved, try Finish signing in again.")
             try:
                 if self.codex_owner() not in (None, proof):

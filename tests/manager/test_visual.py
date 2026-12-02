@@ -145,7 +145,8 @@ def context(**overrides: object) -> dict:
 SIGNED_OUT = {"session": False, "csrf": "", "rc": {}, "ssh": {}, "files": [], "env": [], "browsers": [], "box": {"loggedIn": True, "owned": True},
               "conversations": {"rows": [], "more": 0}}
 SIGNING_IN = {"active": True, "mine": True, "url": "https://claude.com/cai/oauth/authorize?code=true&client_id=" + "f" * 36 + "&state=" + "s" * 43}
-CODEX_PROMPT = {"active": True, "mine": True, "proved": False, "prompt": ("https://auth.openai.com/codex/device", "A1B2C-D3E4F")}
+CODEX_PROMPT = {"active": True, "mine": True, "proved": False, "first_setup": True,
+                "prompt": ("https://auth.openai.com/codex/device", "A1B2C-D3E4F")}
 STATES = {
     "setup-welcome": context(**SIGNED_OUT, mode=None, setup_step="welcome"),
     "setup-providers": context(**SIGNED_OUT, mode=None, setup_step="providers"),
@@ -333,7 +334,9 @@ def in_a_real_browser(ctx: dict, *, drive: str = "", after_upload: dict | None =
                 refusal = "Say where the file goes, such as ~/.kube/config."
             elif fields.get("file") == "refuse-me":
                 refusal = "That file is empty."
-            if refusal:
+            if self.path == "/codex/pair":
+                self.reply(200, b'{"code": "TEST-PAIR"}', "application/json")
+            elif refusal:
                 self.reply(400, json.dumps({"error": refusal}).encode(), "application/json")
             elif "signedout" in fields.get("path", ""):
                 self.reply(403, b"Sign in first, then try again.", "text/plain")
@@ -434,6 +437,9 @@ def test_controls_target_the_selected_provider_or_shell() -> None:
     report, requests, _ = in_a_real_browser(STATES["both-providers"], drive="providers")
     assert report["violations"] == []
     assert report["codexControls"] and report["shellControls"]
+    assert report["codexDetailHidden"] and report["dismissedWhileCreating"]
+    assert "TEST-PAIR" in report["pairCode"]
+    assert report["dismissOnRight"] and report["dismissed"] and report["pairedAgain"] and report["clearedOnSwitch"]
     assert ("GET", "/codex/console", {}) in requests
     post_paths = [path for method, path, _ in requests if method == "POST"]
     assert "/codex/restart" in post_paths and "/rc/restart" not in post_paths

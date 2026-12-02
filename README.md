@@ -40,14 +40,15 @@ open the manager page at `http://<the box's address>:8080/`:
    a Claude account and an eligible plan. Before your first Codex sign-in, go to
    **Settings → Security** in ChatGPT and enable device code sign-in. The setting
    may list Codex, Excel, PowerPoint, and Word together. A managed workspace may
-   require its admin to enable device-code sign-in. In opsbox, open the OpenAI
+   require its admin to enable device code sign-in. In opsbox, open the OpenAI
    link, enter the device code there, then return and choose **Finish signing
    in**. With both providers, complete both sign-ins to open the manager.
 3. **Connect your clients.** Claude Code asks you to trust `~/workspace` and
-   enable Remote Control. Answer in the **Claude Code Remote Control** console.
+   enable Remote Control. Answer in the **Claude Code** console.
    The box then appears in the Claude app and at claude.ai/code. For Codex,
-   use **Pair device** in the **Codex Remote Control** console, then enter the
-   code in ChatGPT's manual pairing screen if your app offers it. Headless
+   use **Pair device** in the **Codex** console, then enter the
+   code in ChatGPT's manual pairing screen if your app offers it. **Dismiss**
+   clears the code from the page. Headless
    mobile pairing via the Codex CLI is experimental.
 
 Codex's Linux sandbox needs a container host and Docker security profile that
@@ -65,9 +66,11 @@ Start, Stop, and Restart controls affect its own service. **Shell** opens Bash a
 `opsbox` in `~/workspace`. Its Restart button replaces only this browser's shell
 with a fresh one. Shells survive a page reload and close after 12 hours
 unviewed with nothing running. Shell output stays out of `docker logs`.
-The manager retries remote connections after failures.
+The Claude Code tab streams the CLI's terminal, including its session display.
+The Codex tab shows the daemon's connection and retry messages. The manager
+retries remote connections after failures.
 
-**Conversations** lists the box's past conversations, newest first. Open puts
+**Conversations** lists the box's past Claude Code conversations, newest first. Open puts
 one back in the Claude app with its history: the manager runs
 `claude --resume <id> --remote-control` for it, with a console of its own for
 anything it asks at start. It stays open, through restarts too, until you close

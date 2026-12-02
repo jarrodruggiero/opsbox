@@ -101,11 +101,32 @@
       { run: function () { byId("tab-codex").click(); }, pause: 400 },
       { run: function () {
         report.codexControls = !byId("codex-actions").hidden && byId("rc-actions").hidden;
+        report.codexDetailHidden = byId("rc-detail").hidden;
+        byId("codex-pair").click();
+        byId("pair-dismiss").click();
+      }, pause: 400 },
+      { run: function () {
+        report.dismissedWhileCreating = byId("pair-result").hidden && !byId("pair-message").textContent;
+        byId("codex-pair").click();
+      }, pause: 400 },
+      { run: function () {
+        var message = byId("pair-message");
+        var dismiss = byId("pair-dismiss");
+        report.pairCode = message.textContent;
+        report.dismissOnRight = dismiss.getBoundingClientRect().left >= message.getBoundingClientRect().right;
+        dismiss.click();
+        report.dismissed = byId("pair-result").hidden && !message.textContent &&
+          document.activeElement === byId("codex-pair") && !byId("pane-codex").hidden;
+        byId("codex-pair").click();
+      }, pause: 400 },
+      { run: function () {
+        report.pairedAgain = !byId("pair-result").hidden && byId("pair-message").textContent === report.pairCode;
         byId("codex-actions").querySelector('form[action="/codex/restart"] button').click();
       } },
       { run: function () { byId("tab-shell").click(); }, pause: 600 },
       { run: function () {
         report.shellControls = !byId("shell-actions").hidden && byId("codex-actions").hidden;
+        report.clearedOnSwitch = byId("pair-result").hidden && !byId("pair-message").textContent;
         byId("shell-restart").click();
       }, pause: 600 }
     ];
