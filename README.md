@@ -15,9 +15,9 @@ Unofficial; not affiliated with Anthropic.
 | Tool | Where it comes from | How it stays current |
 | --- | --- | --- |
 | kubectl, talosctl, Terraform, TFLint, terraform-docs, uv, Node.js and npm, the Docker CLI with buildx and compose, cilium-cli, restic, ShellCheck, mise | Each project's own image, pinned by digest | Dependabot pull requests |
-| Claude Code (stable channel), gh | The vendor's signed apt repository | The weekly release |
-| Helm 4 | The official tarball from get.helm.sh, checked against its maintainers' signature | The weekly release |
-| git, ssh, curl, jq, make, Python 3 with PyYAML, psql, sqlite3, tmux, dig, ping, nc, rsync and GNU coreutils | Debian 13 (trixie) | The weekly release, which also picks up Debian security fixes |
+| Claude Code (stable channel), gh | The vendor's signed apt repository | Every build: weekly in `:dev`, and each release |
+| Helm 4 | The official tarball from get.helm.sh, checked against its maintainers' signature | Every build: weekly in `:dev`, and each release |
+| git, ssh, curl, jq, make, Python 3 with PyYAML, psql, sqlite3, tmux, dig, ping, nc, rsync and GNU coreutils | Debian 13 (trixie) | Every build, Debian security fixes included: weekly in `:dev`, and each release |
 
 `docker run --rm ghcr.io/jarrodruggiero/opsbox opsbox-versions` lists the exact
 versions in an image. Every release also attaches that list, for each
@@ -178,20 +178,26 @@ reach a Docker socket is root on the machine the engine runs on.
 
 **`:dev`** is main. Every merge builds it, and so does a weekly run, because gh,
 Claude Code, Helm and the Debian packages install their newest version at build
-time. Each build is also tagged `:sha-<commit>`, which never moves. Neither is a
-release: point a box at `:dev` to try what's merged.
+time. Each merge's build is also tagged `:sha-<commit>`, which never moves.
+Neither is a release: point a box at `:dev` to try what's merged.
 
 **Releases are cut by hand**, by pushing a tag on main:
 
-    git tag v1.4.0 && git push origin v1.4.0
+    git tag v1.4.0 <commit> && git push origin v1.4.0
+
+Fixes to Claude Code, gh, Helm and Debian reach `:dev` every week, and `X`,
+`X.Y` and `latest` only with a release: cut one when `:dev`'s summary lists
+something worth having, a security fix above all.
 
 Publishing a release in GitHub's UI pushes the tag too, and keeps the notes you
 write. The release is built fresh from the tag, tested on both architectures,
 and published as `X.Y.Z`, `X.Y`, `X` and `latest`. Releases only move forward:
-a tag that isn't the newest, or isn't on main, is refused.
+a tag that isn't the newest, isn't on main, or skips a number (the next after
+`v1.3.1` is `v1.3.2`, `v1.4.0` or `v2.0.0`, with the major in `MAJOR_VERSION`)
+is refused.
 
-Each `:dev` run's summary says what a release now would contain, and the
-number the rules would give it:
+Each `:dev` run's summary says what a release now would contain, the number
+the rules would give it, and the command to tag it:
 
 - **Major:** a big refactor of the image, chosen by raising the number in
   [`MAJOR_VERSION`](MAJOR_VERSION).
@@ -228,13 +234,11 @@ repository would pass.
 1. Pin the last good `X.Y.Z` in your compose file.
 2. Maintainers: point `X`, `X.Y` and `latest` back at it with `docker buildx
    imagetools create`, then release the fix under the next number.
-3. If a release failed before tagging the image, run it again for the same tag:
-   `gh workflow run release.yml -f tag=vX.Y.Z`. If it failed after, the image is
-   out and only the GitHub release is missing: `gh release create vX.Y.Z
-   --verify-tag`. Running it again would be refused, because `X.Y.Z` exists.
-4. Never delete a published image version or its git tag. A missing image
-   stops every later release's notes, because each one compares itself with the
-   last.
+3. A release that failed can be re-run from the Actions tab ("Re-run failed
+   jobs"). After its image is tagged, that re-runs only the provenance and
+   the GitHub release. A tag whose release never published is passed over by
+   later ones, so the fix can go out as the next number.
+4. Never delete a published image version or its git tag.
 
 ## Changing it
 
@@ -249,9 +253,9 @@ repository would pass.
 - **To try what's merged on a real box:** point it at `:dev`, then back at a
   version once that's released.
 - **Keep `main` active.** GitHub turns off scheduled workflows in a public
-  repository after 60 days without activity, and the weekly release is the only
-  way gh, Claude Code, Helm and Debian fixes arrive. It emails first; turn the
-  workflow back on from the Actions tab.
+  repository after 60 days without activity, and the weekly `:dev` build is how
+  gh, Claude Code, Helm and Debian fixes show up between releases. It emails
+  first; turn the workflow back on from the Actions tab.
 
 ## Licence
 

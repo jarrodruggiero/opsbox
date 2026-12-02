@@ -81,13 +81,27 @@ read_major() {
   echo "$value"
 }
 
-# last_tag <repo> [<before>] - print the highest release tag (vX.Y.Z) in the
-# repo, or the highest below <before>.
-last_tag() {
+# release_tags <repo> [<before>] - print the release tags (vX.Y.Z) in the
+# repo, or those below <before>, oldest first.
+release_tags() {
   local repo="$1" before="${2:-}"
   { git -C "$repo" tag --list 'v*'; [[ -z "$before" ]] || echo "$before"; } | \
     { grep -E "$TAG_PATTERN" || true; } | sort -V -u | \
-    { if [[ -n "$before" ]]; then sed -n "/^${before//./\\.}\$/q;p"; else cat; fi; } | tail -n 1
+    { if [[ -n "$before" ]]; then sed -n "/^${before//./\\.}\$/q;p"; else cat; fi; }
+}
+
+# last_release <repo> <repository> [<before>] - print the newest release tag
+# with an image, or the newest below <before>. A tag whose release failed has
+# no image, and comparing with it would stop every release after it.
+last_release() {
+  local repo="$1" repository="$2" before="${3:-}" tag
+  while read -r tag; do
+    if image_exists "${repository}:${tag#v}"; then
+      echo "$tag"
+      return 0
+    fi
+    echo "${SCRIPT_NAME}: $tag has no image, so it isn't the last release" >&2
+  done < <(release_tags "$repo" "$before" | sort -V -r)
 }
 
 # read_versions <image> <dest> - extract versions.txt from an image.
@@ -180,7 +194,7 @@ main() {
 
   repo="$(repo_root)"
   major="$(read_major "$repo")"
-  tag="$(last_tag "$repo" "$for")"
+  tag="$(last_release "$repo" "$repository" "$for")"
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' EXIT
 

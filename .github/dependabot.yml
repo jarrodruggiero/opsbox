@@ -1,10 +1,11 @@
-# Version updates. Every merged pull request is released by the Release
-# workflow, which numbers the release from what changed, so these PRs are
-# the whole of keeping the pinned tools current.
+# Version updates. Every merged pull request reaches :dev at once and the
+# next release after that, so these PRs are the whole of keeping the pinned
+# tools current. The :dev run's summary says what that release would be.
 #
 # Dependabot reads FROM lines only, which is why every tool with an official
 # image has its own stage in the Dockerfile. gh, Claude Code, Helm and the
-# Debian packages are not pinned at all: the weekly release build picks them up.
+# Debian packages are not pinned at all: every build picks them up, the weekly
+# :dev build included.
 version: 2
 updates:
   - package-ecosystem: docker

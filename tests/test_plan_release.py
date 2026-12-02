@@ -243,14 +243,29 @@ def test_notes_written_when_due(env: Helpers) -> None:
     assert "## Everything in this image" in notes_file.read_text()
 
 
-def test_missing_previous_image_fails(env: Helpers) -> None:
-    """Missing the previous image returns an error."""
+def test_a_tag_whose_release_failed_is_passed_over(env: Helpers) -> None:
+    """v1.4.0 never got an image: v1.4.1 compares with v1.3.0, or no release could follow it."""
+    env.tag("v1.3.0")
+    env.commit("rootfs/usr/local/bin/opsbox-entrypoint", "#!/bin/sh\n# 1.4.0\n")
+    env.tag("v1.4.0")
+    env.commit("rootfs/usr/local/bin/opsbox-entrypoint", "#!/bin/sh\n# 1.4.1\n")
+    env.tag("v1.4.1")
+    env.image("cand", MANIFEST)
+    env.image("reg/opsbox:1.3.0", MANIFEST)
+    result = env.run("--for", "v1.4.1", "cand", "reg/opsbox")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "v1.3.1\n"
+    assert "v1.4.0 has no image" in result.stderr
+
+
+def test_an_unreadable_last_release_still_fails(env: Helpers) -> None:
+    """A registry error about the last release isn't "no image": it stops the run."""
     env.tag("v1.0.0")
     env.image("cand", MANIFEST)
-    # No "reg/opsbox:1.0.0" image created.
+    (env.images / "reg_opsbox_1.0.0.error").write_text("ERROR: unauthorized\n")
     result = env.run("cand", "reg/opsbox")
     assert result.returncode != 0
-    assert "cannot read" in result.stderr
+    assert "cannot inspect reg/opsbox:1.0.0" in result.stderr
 
 
 def test_bad_major_version(env: Helpers) -> None:

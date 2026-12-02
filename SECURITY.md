@@ -2,9 +2,10 @@
 
 ## Supported versions
 
-Only the newest release is supported. Releases are cut automatically from
-`main`, and a fix ships in the next one. Older tags are not rebuilt, so moving
-to the newest image is how you get a fix.
+Only the newest release is supported. A fix is merged to `main`, where it
+reaches `:dev` at once, and ships in the next release, which the maintainer
+cuts by hand. A security fix gets its own release. Older tags are not rebuilt,
+so moving to the newest image is how you get a fix.
 
 ## Reporting a vulnerability
 
@@ -35,10 +36,10 @@ Two things are not this repository's:
 
 - A vulnerability in a tool the image carries (Claude Code, kubectl, Terraform
   and the rest). Please report it to that project. Once it ships a fix:
-  - Claude Code, gh, Helm and the Debian packages arrive with the next weekly
-    release, without anyone doing anything;
+  - Claude Code, gh, Helm and the Debian packages reach `:dev` with the next
+    weekly build, and every image with the next release;
   - the tools pinned in the Dockerfile arrive as a Dependabot pull request,
-    released when it is merged.
+    in `:dev` when it is merged and in the next release after that.
 - What you allow Claude Code to do inside the box. The image keeps your keys
   in your volume and drops every privilege it can, but anything with your
   kubeconfig can do what your kubeconfig can do.

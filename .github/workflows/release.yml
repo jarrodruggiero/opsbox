@@ -9,7 +9,10 @@
 # workflow warns when the tag says less changed than that.
 #
 # Releases only move forward: the tag must be the newest release tag, on a
-# commit main has, so X.Y, X and latest never go back to older code. The image
+# commit main has, so X.Y, X and latest never go back to older code. And it
+# must be the next patch, minor or major after the tag before it, with the
+# major in MAJOR_VERSION: a tag can't be taken back once its image is out, so a
+# typo (v1.40.0) is refused rather than published. The image
 # is built fresh from the tag, so it carries the newest gh, Claude Code, Helm
 # and Debian packages, and is tested on both architectures before anything is
 # tagged.
@@ -23,12 +26,9 @@ name: Release
 on:
   push:
     tags: ["v*"]
-  # To build a tag again, after a failure: gh workflow run release.yml -f tag=v1.4.0
+  # To run a tag again, after a failure: gh workflow run release.yml --ref v1.4.0
+  # On the tag itself, so the run uses that tag's workflow and scripts.
   workflow_dispatch:
-    inputs:
-      tag:
-        description: "Existing tag to release (e.g. v1.4.0)"
-        required: true
 
 permissions:
   contents: read
@@ -46,31 +46,50 @@ jobs:
       contents: read
     outputs:
       version: ${{ steps.check.outputs.version }}
+      sha: ${{ steps.check.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 0 # every tag, and main
           persist-credentials: false
+      # Fully qualified refs throughout: a branch can share a tag's name (a
+      # branch v1.4.0) and a tag a branch's (a tag origin/main), and a bare name
+      # can pick the wrong one. What's checked is one commit, which `build` and
+      # `publish` then use by its hash, so a tag moved after this can't swap it.
       - name: Check the tag
         id: check
         env:
-          TAG: ${{ inputs.tag || github.ref_name }}
+          REF: ${{ github.ref }}
+          TAG: ${{ github.ref_name }}
+          RUN_SHA: ${{ github.sha }}
         run: |
-          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::$TAG isn't a release tag (vX.Y.Z)"
-            exit 1
+          fail() { echo "::error::$*"; exit 1; }
+          part='(0|[1-9][0-9]*)'
+          if [ "$REF" != "refs/tags/$TAG" ] || ! [[ "$TAG" =~ ^v$part\.$part\.$part$ ]]; then
+            fail "$REF isn't a release tag (vX.Y.Z)"
           fi
-          newest=$(git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
-          if [ "$TAG" != "$newest" ]; then
-            echo "::error::$TAG isn't the newest release tag ($newest is): releases only move forward"
-            exit 1
-          fi
-          if ! git merge-base --is-ancestor "$TAG^{commit}" origin/main; then
-            echo "::error::$TAG is on a commit main doesn't have: releases come from main"
-            exit 1
+          major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]}
+          sha=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+          [ "$sha" = "$RUN_SHA" ] || fail "$TAG has moved since this run started"
+          git merge-base --is-ancestor "$sha" refs/remotes/origin/main \
+            || fail "$TAG is on a commit main doesn't have: releases come from main"
+          [ "$major" = "$(tr -d '[:space:]' < MAJOR_VERSION)" ] \
+            || fail "$TAG's major isn't MAJOR_VERSION's ($(cat MAJOR_VERSION)): raise MAJOR_VERSION first, in a pull request"
+          tags=$(git for-each-ref --format='%(refname:strip=2)' 'refs/tags/v*' | grep -E "^v$part\.$part\.$part$" | sort -V)
+          [ "$TAG" = "$(tail -n 1 <<< "$tags")" ] \
+            || fail "$TAG isn't the newest release tag ($(tail -n 1 <<< "$tags") is): releases only move forward"
+          previous=$(grep -B 1 -x "$TAG" <<< "$tags" | head -n 1)
+          if [ "$previous" != "$TAG" ]; then
+            IFS=. read -r a b c <<< "${previous#v}"
+            case "$major.$minor.$patch" in
+              "$a.$b.$((c + 1))" | "$a.$((b + 1)).0" | "$((a + 1)).0.0") ;;
+              *) fail "$TAG doesn't follow $previous: the next is v$a.$b.$((c + 1)), v$a.$((b + 1)).0 or v$((a + 1)).0.0" ;;
+            esac
+            git merge-base --is-ancestor "refs/tags/$previous^{commit}" "$sha" \
+              || fail "$TAG's commit doesn't descend from $previous's: releases only move forward"
           fi
           echo "version=$TAG" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
   # Each architecture on its own native runner, pushed by digest with no tags:
   # nothing can pull it by name until `publish` has checked it.
@@ -91,7 +110,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.check.outputs.version }}
+          ref: ${{ needs.check.outputs.sha }}
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
@@ -152,20 +171,22 @@ jobs:
           # A day, so "Re-run failed jobs" can publish these images after a blip.
           retention-days: 1
 
-  # Join the two architectures under the version's tags, then cut the release.
+  # Join the two architectures under the version's tags. Tagging is this job's
+  # last step, so a re-run of a failed one never meets its own tags: publish-image.sh
+  # refuses to replace an X.Y.Z, and what follows is in `finish`.
   publish:
     needs: [check, build]
     runs-on: ubuntu-24.04
     permissions:
-      contents: write # the GitHub release
+      contents: read
       packages: write # the image's tags
-      id-token: write # sign the provenance attestation
-      attestations: write # and store it
+    outputs:
+      digest: ${{ steps.tag.outputs.digest }}
     steps:
       # The tag's commit, because plan-release.sh reads the tags before it.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.check.outputs.version }}
+          ref: ${{ needs.check.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -207,6 +228,16 @@ jobs:
             echo "::warning::amd64 and arm64 carry different tool versions; see the two versions files on the release"
           fi
 
+      # For `finish`, and before the tags: nothing after them may fail.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: |
+            ${{ runner.temp }}/build/notes.md
+            ${{ runner.temp }}/build/versions-*.txt
+          if-no-files-found: error
+          retention-days: 1
+
       # Never replaces a published X.Y.Z; see scripts/publish-image.sh.
       - name: Tag the image
         id: tag
@@ -220,6 +251,27 @@ jobs:
           digest=$(docker buildx imagetools inspect "$image:${VERSION#v}" --format '{{json .Manifest}}' | jq -r .digest)
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
+
+  # Provenance and the GitHub release, for the image `publish` tagged. A job of
+  # its own, so "Re-run failed jobs" can finish a release whose image is out.
+  finish:
+    needs: [check, publish]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # the GitHub release
+      packages: write # store the attestation with the image
+      id-token: write # sign the provenance attestation
+      attestations: write # and store it
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/build
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       # Signed provenance for the published image, so anyone can check it came
       # from this workflow and a release tag:
       #   gh attestation verify oci://ghcr.io/jarrodruggiero/opsbox:1 -R jarrodruggiero/opsbox \
@@ -229,7 +281,7 @@ jobs:
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ghcr.io/${{ github.repository }}
-          subject-digest: ${{ steps.tag.outputs.digest }}
+          subject-digest: ${{ needs.publish.outputs.digest }}
           push-to-registry: true
 
       # Made here when the tag was pushed by itself. When the release was
