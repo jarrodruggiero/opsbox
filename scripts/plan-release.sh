@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# plan-release.sh - print the version a release of this image would get.
+# plan-release.sh - print the version a release of this image would get, and its notes.
 # See usage() or --help for details.
 
 set -euo pipefail
@@ -29,27 +29,29 @@ tmp=""
 # usage - print a usage message and exit.
 usage() {
   cat <<EOF
-Usage: scripts/plan-release.sh [--notes FILE] [--only-if-newest] CANDIDATE REPOSITORY
+Usage: scripts/plan-release.sh [--notes FILE] [--for vX.Y.Z] CANDIDATE REPOSITORY
 
 Prints the version a release of CANDIDATE would get (vX.Y.Z), or nothing
-when no release is due. A version that already has an image is skipped: a
-publish that failed after tagging leaves one with no git tag, and a published
-version never changes.
+when nothing has changed since the last release. Releases are cut by hand, by
+pushing a tag, so this is advice: the dev build and pull requests show it, and
+the release workflow warns when a tag says less changed than this does. A
+version that already has an image is skipped: a publish that failed after
+tagging leaves one with no git tag, and a published version never changes.
 
 CANDIDATE is an image reference, a local tag or REPOSITORY@sha256:....
 
 REPOSITORY is where releases are published, for example ghcr.io/OWNER/opsbox,
 and the last release is REPOSITORY:<last tag without its v>.
 
---notes FILE writes the release notes there when a release is due.
+--notes FILE writes the release notes there when anything has changed.
 
---only-if-newest prints nothing unless HEAD is the commit main is at on GitHub.
-The next run on main releases this commit too, and GitHub refuses GITHUB_TOKEN
-a release at a commit whose workflow files differ from main's.
+--for vX.Y.Z is for releasing that tag, which already exists: it compares
+CANDIDATE with the release before it, rather than with the newest tag, which
+is this one, and never asks the registry.
 
 Reads MAJOR_VERSION and the git tags of the repository it is run in, needs
-git, docker with buildx and python3, plus a signed-in gh for --only-if-newest,
-and the rules are in scripts/next-version.py.
+git, docker with buildx and python3, and the rules are in
+scripts/next-version.py.
 EOF
 }
 
@@ -79,11 +81,13 @@ read_major() {
   echo "$value"
 }
 
-# last_tag <repo> - print the highest release tag (vX.Y.Z) in the repo.
+# last_tag <repo> [<before>] - print the highest release tag (vX.Y.Z) in the
+# repo, or the highest below <before>.
 last_tag() {
-  local repo="$1"
-  git -C "$repo" tag --list 'v*' | { grep -E "$TAG_PATTERN" || true; } | \
-    sort -V | tail -n 1
+  local repo="$1" before="${2:-}"
+  { git -C "$repo" tag --list 'v*'; [[ -z "$before" ]] || echo "$before"; } | \
+    { grep -E "$TAG_PATTERN" || true; } | sort -V -u | \
+    { if [[ -n "$before" ]]; then sed -n "/^${before//./\\.}\$/q;p"; else cat; fi; } | tail -n 1
 }
 
 # read_versions <image> <dest> - extract versions.txt from an image.
@@ -98,18 +102,6 @@ read_versions() {
 inputs_changed() {
   local repo="$1" tag="$2"
   ! git -C "$repo" diff --quiet "$tag" HEAD -- "${IMAGE_INPUTS[@]}"
-}
-
-# newest_on_main - print the commit main is at on GitHub right now. It asks the
-# API with the job's token because GitHub can demand sign-in for anonymous git
-# reads, even of a public repository, and `git ls-remote` would also match a
-# branch whose name merely ends in refs/heads/main.
-newest_on_main() {
-  local sha
-  sha="$(gh api 'repos/{owner}/{repo}/git/ref/heads/main' --jq .object.sha)" \
-    || die "cannot read main from GitHub"
-  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die "GitHub gave no commit for main: $sha"
-  echo "$sha"
 }
 
 # image_exists <ref> - return success when the registry has this image. Only
@@ -149,10 +141,9 @@ first_free_version() {
 # main
 # ---------------------------------------------------------------------------
 
-# main <args> - parse arguments, run next-version.py, then check main and the
-# registry.
+# main <args> - parse arguments, run next-version.py, then check the registry.
 main() {
-  local notes="" only_if_newest=false repo major tag version newest head
+  local notes="" for="" repo major tag version
 
   # Parse options.
   while [[ $# -gt 0 ]]; do
@@ -166,9 +157,11 @@ main() {
         notes="$2"
         shift 2
         ;;
-      --only-if-newest)
-        only_if_newest=true
-        shift
+      --for)
+        [[ $# -ge 2 ]] || die "--for needs a version"
+        [[ "$2" =~ $TAG_PATTERN ]] || die "--for takes a version like v1.2.3, not '$2'"
+        for="$2"
+        shift 2
         ;;
       -*)
         usage >&2
@@ -187,7 +180,7 @@ main() {
 
   repo="$(repo_root)"
   major="$(read_major "$repo")"
-  tag="$(last_tag "$repo")"
+  tag="$(last_tag "$repo" "$for")"
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' EXIT
 
@@ -217,15 +210,11 @@ main() {
   version="$(python3 "$SCRIPT_DIR/next-version.py" "${args[@]}")"
   [[ -n "$version" ]] || return 0
 
-  # Asked after the slow image reads, so little time passes before the caller
-  # tags.
-  if [[ "$only_if_newest" == true ]]; then
-    newest="$(newest_on_main)"
-    head="$(git -C "$repo" rev-parse HEAD)"
-    if [[ "$newest" != "$head" ]]; then
-      echo "${SCRIPT_NAME}: main has moved on to ${newest:0:7}, so the next run on main releases this too" >&2
-      return 0
-    fi
+  # Releasing a tag: the number is already chosen, and this only says what the
+  # rules would have chosen, to compare.
+  if [[ -n "$for" ]]; then
+    echo "$version"
+    return 0
   fi
 
   first_free_version "$repository" "$version"

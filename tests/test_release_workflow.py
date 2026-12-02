@@ -1,8 +1,8 @@
-"""The release workflow's wiring, which no script's own test can see.
+"""The release and dev workflows' wiring, which no script's own test can see.
 
 A workflow can't run here, so these read its text. They fail when a step or a
-flag this depends on is dropped, which nothing else would notice until a
-release went wrong.
+check this depends on is dropped, which nothing else would notice until a
+release went wrong, or a merge published a version.
 """
 from __future__ import annotations
 
@@ -10,66 +10,100 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-RELEASE = (ROOT / ".github" / "workflows" / "release.yml").read_text()
-CI = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
-
-GUARD = re.compile(r"^\s+if: steps\.version\.outputs\.version != ''$", re.MULTILINE)
-OUTPUT = re.compile(r'^\s+echo "version=\$version" >> "\$GITHUB_OUTPUT"$', re.MULTILINE)
-
-
-def planner_calls(workflow: str) -> list[str]:
-    """Each call of plan-release.sh, comments left out."""
-    return re.findall(r"^(?!\s*#).*scripts/plan-release\.sh.*$", workflow, re.MULTILINE)
+WORKFLOWS = ROOT / ".github" / "workflows"
+RELEASE = (WORKFLOWS / "release.yml").read_text()
+DEV = (WORKFLOWS / "dev.yml").read_text()
+CI = (WORKFLOWS / "ci.yml").read_text()
 
 
-def publish_steps() -> list[str]:
-    """The publish job's steps, as text, in order."""
-    job = RELEASE.split("\n  publish:\n", 1)[1]
-    return re.split(r"\n      - ", job)[1:]
+def code(text: str) -> str:
+    """The text with comment lines left out."""
+    return re.sub(r"(?m)^\s*#.*\n", "", text)
 
 
-def test_a_release_only_comes_from_the_newest_commit() -> None:
-    """The plan and the publish both ask, or a merge during a run breaks it."""
+def triggers(text: str) -> str:
+    """The `on:` block."""
+    return code(text).split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+
+
+def job(text: str, name: str) -> str:
+    """One job's text, up to the next job."""
+    after = code(text).split(f"\n  {name}:\n", 1)[1]
+    return re.split(r"\n  [a-z]+:\n", after, maxsplit=1)[0]
+
+
+def planner_calls(text: str) -> list[str]:
+    """Each call of plan-release.sh."""
+    return re.findall(r"^.*scripts/plan-release\.sh.*$", code(text), re.MULTILINE)
+
+
+def test_only_a_release_tag_releases() -> None:
+    """No merge and no schedule releases anything: a release is a tag someone pushed."""
+    on = triggers(RELEASE)
+    assert re.search(r'^  push:\n    tags: \["v\*"\]\n', on, re.MULTILINE)
+    assert "branches" not in on and "schedule" not in on
+    assert "workflow_dispatch:" in on
+
+
+def test_the_tag_is_checked_before_anything_is_built() -> None:
+    """A release tag, the newest one, on main: or nothing is built or tagged."""
+    check = job(RELEASE, "check")
+    assert "^v[0-9]+\\.[0-9]+\\.[0-9]+$" in check
+    assert "sort -V | tail -n 1" in check and '[ "$TAG" != "$newest" ]' in check
+    assert 'git merge-base --is-ancestor "$TAG^{commit}" origin/main' in check
+    assert check.count("exit 1") == 3
+    assert "    needs: check\n" in job(RELEASE, "build")
+    assert "    needs: [check, build]\n" in job(RELEASE, "publish")
+
+
+def test_the_release_is_built_from_the_tag() -> None:
+    for name in ("build", "publish"):
+        assert "ref: ${{ needs.check.outputs.version }}" in job(RELEASE, name), name
+
+
+def test_the_notes_compare_with_the_release_before_the_tag() -> None:
+    """Without --for, the newest tag is this one, whose image doesn't exist yet."""
     calls = planner_calls(RELEASE)
-    assert len(calls) == 2
-    assert all("--only-if-newest" in call for call in calls)
+    assert len(calls) == 1
+    assert '--for "$VERSION"' in calls[0]
 
 
-def test_the_pull_request_preview_does_not_ask() -> None:
-    """A pull request is never main's newest commit: it would preview nothing."""
+def test_dev_never_publishes_a_version_or_latest() -> None:
+    """Only :dev and :sha-<commit>: versions and latest come from release tags alone."""
+    assert "publish-image.sh" not in DEV
+    assert "type=semver" not in DEV
+    assert re.findall(r'--tag "\$image:([^"]+)"', DEV) == ["dev", "sha-${GITHUB_SHA::7}"]
+    assert "latest" not in code(DEV)
+
+
+def test_dev_builds_on_merges_and_weekly() -> None:
+    """The floating tools only reach :dev, and then a release, through a build."""
+    on = triggers(DEV)
+    assert re.search(r"^  push:\n    branches: \[main\]\n", on, re.MULTILINE)
+    assert re.search(r"^  schedule:\n    - cron: ", on, re.MULTILINE)
+
+
+def test_both_test_the_pushed_image_before_tagging_it() -> None:
+    for text in (RELEASE, DEV):
+        build = job(text, "build")
+        assert "push-by-digest=true" in build
+        assert build.index("name: Build and push by digest") < build.index("name: Test the pushed image")
+        assert "name: Test the pushed image" not in job(text, "publish")
+
+
+def test_the_dev_preview_never_fails_the_run() -> None:
+    preview = job(DEV, "publish").split("name: What a release now would be", 1)[1]
+    assert re.match(r"\n\s+continue-on-error: true\n", preview)
+    calls = planner_calls(DEV)
+    assert len(calls) == 1 and "--for" not in calls[0]
+
+
+def test_the_pull_request_preview_is_a_preview() -> None:
     calls = planner_calls(CI)
     assert len(calls) == 1
-    assert "--only-if-newest" not in calls[0]
+    assert "--for" not in calls[0]
 
 
-def test_finding_no_release_is_not_a_failure() -> None:
-    """A run that main moved past did nothing wrong, so it stays green."""
-    version = next(step for step in publish_steps() if step.startswith("name: Version and notes"))
-    assert "exit 0" in version
-    assert "exit 1" not in version
-
-
-def test_nothing_is_published_when_the_plan_finds_no_release() -> None:
-    """Every step after the version is skipped without one."""
-    steps = publish_steps()
-    version = next(i for i, step in enumerate(steps) if step.startswith("name: Version and notes"))
-    after = steps[version + 1:]
-    assert any("publish-image.sh" in step for step in after)
-    assert any("attest-build-provenance" in step for step in after)
-    assert any("gh release create" in step for step in after)
-    for step in after:
-        assert GUARD.search(step), step
-
-
-def test_a_version_reaches_the_steps_that_publish_it() -> None:
-    """Lose this and every release is skipped, in a run that stays green."""
-    version = next(step for step in publish_steps() if step.startswith("name: Version and notes"))
-    assert "id: version" in version
-    assert 'if [ -z "$version" ]; then' in version
-    assert OUTPUT.search(version)
-    assert len(OUTPUT.findall(RELEASE)) == 2  # the plan's and the publish's
-
-
-def test_runs_wait_for_each_other() -> None:
-    """Two runs at once could race the version; cancelling one could orphan a tag."""
+def test_releases_wait_for_each_other() -> None:
+    """Two at once would tag latest in either order."""
     assert "\nconcurrency:\n  group: release\n  cancel-in-progress: false\n" in RELEASE
