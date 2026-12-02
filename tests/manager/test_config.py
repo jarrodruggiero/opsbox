@@ -4,6 +4,7 @@ from __future__ import annotations
 import pytest
 
 from opsbox.manager.config import Config
+from opsbox.manager.files import DEFAULT_MAX_FILE_SIZE
 
 
 def test_wizard_persists_mode_without_losing_settings_or_comments(tmp_path, monkeypatch):
@@ -39,9 +40,22 @@ def test_container_environment_overrides_yaml(tmp_path, monkeypatch):
         config.set_mode("codex")
 
 
+def test_file_upload_limit_default_and_overrides(tmp_path, monkeypatch):
+    path = tmp_path / "opsbox.yaml"
+    monkeypatch.setenv("OPSBOX_CONFIG", str(path))
+    monkeypatch.delenv("OPSBOX_MAX_FILE_SIZE_BYTES", raising=False)
+    assert Config(tmp_path).max_file_size_bytes == DEFAULT_MAX_FILE_SIZE == 1048576
+    path.write_text("manager:\n  max_file_size_bytes: 2097152\n")
+    assert Config(tmp_path).max_file_size_bytes == 2097152
+    monkeypatch.setenv("OPSBOX_MAX_FILE_SIZE_BYTES", "4194304")
+    assert Config(tmp_path).max_file_size_bytes == 4194304
+
+
 @pytest.mark.parametrize("text", [
     "manager:\n  pot: 8080\n", "mode: other\n", "manager:\n  port: true\n",
     "environment:\n  HOME: /somewhere\n", "environment:\n  RETRIES: 5\n",
+    "manager:\n  max_file_size_bytes: 0\n", "manager:\n  max_file_size_bytes: true\n",
+    "manager:\n  max_file_size_bytes: 2MiB\n", "manager:\n  max_file_size_bytes: 10000000000\n",
 ])
 def test_invalid_settings_fail_before_starting_providers(tmp_path, monkeypatch, text):
     path = tmp_path / "opsbox.yaml"

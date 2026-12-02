@@ -9,6 +9,8 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 from webtest import Browser, raw, serve_box, sign_in
 
+from opsbox.manager.files import DEFAULT_MAX_FILE_SIZE
+
 PREFIX = "/api/v1"
 TOKEN = "abc123" * 11
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
@@ -43,6 +45,7 @@ def test_provisioning_is_disabled_by_default_even_with_an_interactive_session(bo
     client = Browser(box.port)
     assert sign_in(client).status == 303
     assert call(client, "GET", "/ssh-key").status == 404
+    assert call(client, "GET", "/limits").status == 404
 
 
 def test_auth_host_allowlist_and_token_rotation(provisioned_box, capsys):
@@ -91,6 +94,29 @@ def test_file_lifecycle_and_drift_without_returning_bytes(provisioned_box):
     assert call(client, "DELETE", target).status == 204
     assert call(client, "GET", target).status == 404
     assert not file.exists()
+
+
+def test_file_limit_is_discoverable_and_only_restricts_uploads(provisioned_box):
+    box, _ = provisioned_box
+    client = Browser(box.port)
+    assert call(client, "GET", "/limits", auth={}).status == 401
+    assert call(client, "PUT", "/limits").headers["Allow"] == "GET"
+    assert json.loads(call(client, "GET", "/limits").body) == {"max_file_size_bytes": DEFAULT_MAX_FILE_SIZE}
+
+    limit = DEFAULT_MAX_FILE_SIZE + 1
+    box.manager.config.max_file_size_bytes = limit
+    assert json.loads(call(client, "GET", "/limits").body) == {"max_file_size_bytes": limit}
+    uploaded = put_bytes(client, "large", b"x" * limit)
+    assert uploaded.status == 200
+    assert json.loads(uploaded.body)["size"] == limit
+
+    box.manager.config.max_file_size_bytes = 3
+    assert call(client, "GET", "/files/large").body == uploaded.body
+    rejected = put_bytes(client, "large", b"abcd")
+    assert rejected.status == 413 and b"3 byte upload limit" in rejected.body
+    assert call(client, "GET", "/files/large").body == uploaded.body
+    assert put_bytes(client, "large", b"abc").status == 200
+    assert call(client, "DELETE", "/files/large").status == 204
 
 
 def test_files_preserve_protected_paths_and_only_delete_managed_uploads(provisioned_box):

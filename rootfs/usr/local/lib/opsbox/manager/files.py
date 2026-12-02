@@ -20,12 +20,15 @@ from __future__ import annotations
 import json
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import BinaryIO
 
 from opsbox.manager.keys import Refused, home
 from opsbox.manager.sessions import _write_private
 
-MAX_FILE = 1048576
+DEFAULT_MAX_FILE_SIZE = 1 << 20
 MAX_PATH = 255
 
 # The manager's owner file, sessions, CSRF secret, settings and this list.
@@ -121,31 +124,42 @@ def _make_parents(path: Path) -> None:
         directory.mkdir(mode=0o700)
 
 
-def _content(path: Path) -> bytes | None:
+def _matches(path: Path, data: bytes) -> bool:
     if not path.is_file():
-        return None
+        return False
     with path.open("rb") as file:
-        return file.read(MAX_FILE + 1)
+        return file.read(len(data) + 1) == data
 
 
-def content(raw_path: str) -> bytes | None:
-    """Read a managed file for its revision. Callers never send these bytes to a client."""
+@contextmanager
+def open_managed(raw_path: str) -> Iterator[BinaryIO | None]:
+    """Open a managed file snapshot for metadata, even if the upload limit was lowered."""
+    file = None
     with _LOCK:
         relative = relative_path(raw_path)
-        if relative not in _read_manifest():
-            return None
-        return _content(home() / relative)
+        path = home() / relative
+        if relative in _read_manifest() and path.is_file():
+            try:
+                file = path.open("rb")
+            except FileNotFoundError:
+                pass
+    try:
+        yield file
+    finally:
+        if file is not None:
+            file.close()
 
 
-def save(raw_path: str, data: bytes, *, from_folder: bool = False, provisioning: bool = False) -> str:
+def save(raw_path: str, data: bytes, *, from_folder: bool = False, provisioning: bool = False,
+         max_file_size: int = DEFAULT_MAX_FILE_SIZE) -> str:
     """Save an uploaded file at a checked path, and return that path as the page shows it.
 
     An empty file is refused: it's more likely a mistake that would replace a good
     one. From a folder it's part of what was chosen, so it's kept, but only as a
     new file or over one that's empty already, so that nothing can be lost to it.
     """
-    if len(data) > MAX_FILE:
-        raise Refused(f"That file is over the {MAX_FILE // 1048576} MiB limit.")
+    if len(data) > max_file_size:
+        raise Refused(f"That file is over the {max_file_size} byte limit.")
     with _LOCK:
         relative = relative_path(raw_path)
         path = home() / relative
@@ -153,7 +167,7 @@ def save(raw_path: str, data: bytes, *, from_folder: bool = False, provisioning:
             raise Refused("That file is empty.")
         manifest = _read_manifest()
         try:
-            if provisioning and relative in manifest and _content(path) == data and path.stat().st_mode & 0o777 == 0o600:
+            if provisioning and relative in manifest and _matches(path, data) and path.stat().st_mode & 0o777 == 0o600:
                 return f"~/{relative}"
             _make_parents(path)
             _write_private(path, data)

@@ -120,7 +120,7 @@ def test_a_file_in_the_way_of_a_directory_is_refused(home: pathlib.Path) -> None
 
 def test_too_big_a_file_is_refused(home: pathlib.Path) -> None:
     with pytest.raises(Refused, match="limit"):
-        files.save("~/big", b"x" * (files.MAX_FILE + 1))
+        files.save("~/big", b"x" * (files.DEFAULT_MAX_FILE_SIZE + 1))
     assert not (home / "big").exists()
 
 
