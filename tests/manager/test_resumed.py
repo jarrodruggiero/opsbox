@@ -9,7 +9,7 @@ import time
 import pytest
 
 from opsbox.manager.conversations import Index
-from opsbox.manager.resumed import Resumed
+from opsbox.manager.resumed import MAX_SESSION_FILE, Resumed, activity
 
 A = "0b6f6a3e-1c2d-4e5f-8a9b-0c1d2e3f4a5b"
 B = "1c7a7b4f-2d3e-4f60-9b0c-1d2e3f4a5b6c"
@@ -330,3 +330,67 @@ def test_open_replaces_one_that_has_stopped_but_not_yet_gone(box):
     new = resumed.open(resumed.index.get(A))
     assert new is not old and resumed.runner(A) is new
     until(lambda: len(box.resumes()) == 2)
+
+
+@pytest.mark.parametrize(("status", "shown"), [
+    ("busy", "working"), ("idle", "ready"), ("waiting", "waiting"), ("shell", "shell"),
+    # One this code doesn't know, from a newer Claude Code: nothing, rather than a guess.
+    ("thinking", None), (["busy"], None), (None, None),
+])
+def test_activity_is_what_claude_code_says(tmp_path, status, shown):
+    """busy, idle, waiting and shell, from the process's own file; anything else isn't told."""
+    (tmp_path / "42.json").write_text(json.dumps({"pid": 42, "status": status}))
+    assert activity(tmp_path, 42) == shown
+
+
+@pytest.mark.parametrize("content", [None, "not json", "[]", '"busy"', "[" * 60000])
+def test_activity_of_a_missing_or_damaged_file_is_not_told(tmp_path, content):
+    if content is not None:
+        (tmp_path / "42.json").write_text(content)
+    assert activity(tmp_path, 42) is None
+
+
+def test_activity_reads_no_huge_file(tmp_path):
+    """A file far bigger than a session's isn't read through, whatever it holds."""
+    padding = " " * MAX_SESSION_FILE
+    (tmp_path / "42.json").write_text('{"status": "busy"}' + padding)
+    assert activity(tmp_path, 42) is None
+    (tmp_path / "42.json").write_text('{"status": "busy"}')
+    assert activity(tmp_path, 42) == "working"
+
+
+def test_activity_needs_a_process(tmp_path):
+    (tmp_path / "None.json").write_text('{"status": "busy"}')
+    assert activity(tmp_path, None) is None
+
+
+def test_status_says_what_each_held_session_is_doing(box, monkeypatch):
+    """By the file its own process keeps, under the box's home."""
+    sessions = box.home / ".claude/sessions"
+    sessions.mkdir(parents=True)
+    monkeypatch.setenv("FAKE_SESSIONS_DIR", str(sessions))
+    monkeypatch.setenv("FAKE_SESSION_STATUS", "busy")
+    box.transcript(A)
+    resumed = box.make()
+    resumed.open(resumed.index.get(A))
+    until(lambda: resumed.status()[A]["activity"] == "working")
+    # Another process's file, a stale one say, says nothing about this one.
+    pid = resumed.status()[A]["pid"]
+    (sessions / f"{pid}.json").rename(sessions / f"{pid + 1}.json")
+    assert resumed.status()[A]["activity"] is None
+
+
+def test_a_session_waiting_to_restart_is_doing_nothing(box, monkeypatch):
+    """The crashed process's file stays behind, still saying busy, and its pid is still reported: neither counts."""
+    sessions = box.home / ".claude/sessions"
+    sessions.mkdir(parents=True)
+    monkeypatch.setenv("FAKE_SESSIONS_DIR", str(sessions))
+    monkeypatch.setenv("FAKE_SESSION_STATUS", "busy")
+    monkeypatch.setenv("FAKE_RESUME_EXIT", "3")
+    box.transcript(A)
+    resumed = box.make()
+    resumed.open(resumed.index.get(A)).backoff_start = 60
+    until(lambda: resumed.status()[A]["state"] == "backing-off")
+    pid = resumed.status()[A]["pid"]
+    assert (sessions / f"{pid}.json").is_file()
+    assert resumed.status()[A]["activity"] is None

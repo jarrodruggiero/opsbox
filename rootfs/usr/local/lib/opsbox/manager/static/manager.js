@@ -453,6 +453,24 @@
     if (fit) { term.loadAddon(fit); }
     term.open(pane);
 
+    // A tap brings up a phone's keyboard. The focus has to come from inside the
+    // touch itself, since a phone opens one only for focus a person gave, and
+    // xterm keeps touches for its own scrolling, so the click a tap usually
+    // becomes may never come. A swipe scrolls, and leaves the keyboard down.
+    var touched = null;
+    pane.addEventListener("touchstart", function (event) {
+      var touch = event.touches[0];
+      touched = event.touches.length === 1 ? { x: touch.clientX, y: touch.clientY } : null;
+    }, { passive: true });
+    pane.addEventListener("touchend", function (event) {
+      var touch = event.changedTouches[0];
+      if (touched && touch && Math.abs(touch.clientX - touched.x) < 10 && Math.abs(touch.clientY - touched.y) < 10) {
+        term.focus();
+      }
+      touched = null;
+    });
+    pane.addEventListener("click", function () { term.focus(); });
+
     // Ctrl+C stays the terminal's. With text selected, Ctrl+Shift+C copies it.
     // Ctrl+V pastes, as everywhere else on Windows and Linux: left to the browser
     // it becomes the paste event xterm listens for, rather than a typed ^V.
@@ -546,6 +564,25 @@
   var pairMessage = document.getElementById("pair-message");
   var shellEnded = false;
   var shellOpening = false;
+  // Held conversations' states from the last status, by id, and each tab's title.
+  var heldStatus = {};
+  var titles = {};
+  var strip = document.querySelector('#console [role="tablist"]');
+  var frame = document.querySelector("#console .termframe");
+  var panelhead = document.querySelector("#console .panelhead");
+  var pasteButton = document.getElementById("term-paste");
+  // A held conversation's tab is named this and its id. Set here, with the
+  // console's state: the tabs open before a reload come back before the code
+  // for them further down has run.
+  var CONVERSATION = "conversation:";
+  // What Claude Code says the session is doing, coloured as in its own list of
+  // sessions. Shapes as well as colours: never colour alone.
+  var ACTIVITY = {
+    working: ["◐", "Working…"],
+    ready: ["●", "Ready"],
+    waiting: ["?", "Waiting for you"],
+    shell: ["$", "Running a shell command"]
+  };
 
   function clearPairing() {
     if (pairing && !pairing.hidden) {
@@ -600,7 +637,16 @@
 
   function terminal(name) {
     if (terminals[name]) { return terminals[name]; }
-    if (name === "rc") {
+    var id = conversationOf(name);
+    if (id) {
+      terminals[name] = makeTerminal(panes[name], {
+        stream: "/conversations/console?id=" + encodeURIComponent(id),
+        input: "/conversations/input",
+        resize: "/conversations/resize",
+        fields: { id: id }
+      // Ended, in the app or on another page: its tab has nothing more to show.
+      }, { onEnd: function () { removeConversationTab(name); } });
+    } else if (name === "rc") {
       terminals.rc = makeTerminal(panes.rc, { stream: "/console", input: "/console/input", resize: "/console/resize" }, {});
     } else if (name === "codex") {
       terminals.codex = makeTerminal(panes.codex, { stream: "/codex/console" }, {});
@@ -637,20 +683,53 @@
       current.connect();
     }
     showStatus();
+    remember("opsbox-console-tab", name);
+    reveal(tabs[name]);
+    // Codex's console only shows: nothing to paste into.
+    if (pasteButton) { pasteButton.hidden = name === "codex"; }
     current.term.focus();
   }
 
+  // The chosen tab brought into the strip's view. Sideways only: scrollIntoView
+  // would move the page as well.
+  function reveal(tab) {
+    var box = strip.getBoundingClientRect();
+    var place = tab.getBoundingClientRect();
+    if (place.left < box.left) {
+      strip.scrollLeft -= box.left - place.left;
+    } else if (place.right > box.right) {
+      strip.scrollLeft += place.right - box.right;
+    }
+  }
+
+  function wireTab(name) {
+    tabs[name].addEventListener("click", function () { show(name); });
+    tabs[name].addEventListener("keydown", function (event) {
+      var delta = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+      if (!delta) { return; }
+      event.preventDefault();
+      var next = names[(names.indexOf(name) + delta + names.length) % names.length];
+      show(next);
+      tabs[next].focus();
+    });
+  }
+
   if (active && window.Terminal) {
-    names.forEach(function (name) {
-      tabs[name].addEventListener("click", function () { show(name); });
-      tabs[name].addEventListener("keydown", function (event) {
-        var delta = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
-        if (!delta) { return; }
-        event.preventDefault();
-        var next = names[(names.indexOf(name) + delta + names.length) % names.length];
-        show(next);
-        tabs[next].focus();
-      });
+    names.forEach(wireTab);
+    restoreConversationTabs();
+    // What each conversation is doing, now rather than at the next poll. Once
+    // this script has finished: the poll's own state is set up further down.
+    if (names.some(conversationOf)) { setTimeout(refresh, 0); }
+    document.addEventListener("click", function (event) {
+      var button = event.target.closest("[data-console]");
+      if (!button) { return; }
+      var id = button.dataset.console;
+      var name = addConversationTab(id, heldConversations()[id] || "Untitled");
+      // Scrolled first: focus then leaves the prompt where the browser puts
+      // it, clear of a phone's keyboard.
+      document.getElementById("console").scrollIntoView({ block: "start" });
+      show(name);
+      refresh();
     });
     document.getElementById("shell-restart").addEventListener("click", function () { openShell(true); });
     if (pairing) {
@@ -692,69 +771,190 @@
     });
   }
 
-  /* ── a held conversation's console: one at a time, under its own row ──── */
+  /* ── a held conversation's console: a tab of its own, beside the others ── */
 
-  var conversationFrame = document.getElementById("conversation-frame");
-  var conversationTerms = {};
-  var shownConversation = null;
+  // Only for the conversations whose Console was clicked, and kept through a
+  // reload: the page reloads whenever a conversation opens or closes. How
+  // they're named and shown is with the console's own state, above.
 
-  function hideConversation() {
-    if (shownConversation && conversationTerms[shownConversation]) {
-      conversationTerms[shownConversation].pane.hidden = true;
-      conversationTerms[shownConversation].terminal.disconnect();
-    }
-    shownConversation = null;
-    if (conversationFrame) { conversationFrame.hidden = true; }
+  function has(map, key) { return Object.prototype.hasOwnProperty.call(map, key); }
+
+  function conversationOf(name) {
+    return typeof name === "string" && name.indexOf(CONVERSATION) === 0 ? name.slice(CONVERSATION.length) : null;
   }
 
-  // The same button again puts it away. Like the other terminals, only the one
-  // in view holds a stream. The frame moves to the row whose button opened it,
-  // rather than staying under the whole list, which may be screens away.
-  function showConversation(id, row) {
-    var again = shownConversation === id;
-    hideConversation();
-    if (again) { return; }
-    if (row) { row.appendChild(conversationFrame); }
-    var entry = conversationTerms[id];
-    if (!entry) {
-      var pane = document.createElement("div");
-      pane.className = "terminal";
-      conversationFrame.appendChild(pane);
-      var fields = { id: id };
-      entry = conversationTerms[id] = {
-        pane: pane,
-        terminal: makeTerminal(pane, {
-          stream: "/conversations/console?id=" + encodeURIComponent(id),
-          input: "/conversations/input",
-          resize: "/conversations/resize",
-          fields: fields
-        }, { onEnd: function () { if (shownConversation === id) { hideConversation(); } } })
-      };
-    }
-    conversationFrame.hidden = false;
-    entry.pane.hidden = false;
-    shownConversation = id;
-    entry.terminal.fit();
-    entry.terminal.connect();
-    // Scrolled first: focus then leaves the prompt where the browser puts it,
-    // clear of a phone's keyboard.
-    conversationFrame.scrollIntoView({ block: "nearest" });
-    entry.terminal.term.focus();
+  // The conversations held open, by id, with the titles their rows show.
+  function heldConversations() {
+    var held = {};
+    document.querySelectorAll("li[data-conversation] [data-console]").forEach(function (button) {
+      var title = button.closest("li").querySelector(".rowname");
+      held[button.dataset.console] = title ? title.textContent.trim() : "Untitled";
+    });
+    return held;
   }
 
-  if (conversationFrame && window.Terminal) {
-    document.addEventListener("click", function (event) {
-      var button = event.target.closest("[data-console]");
-      if (button) { showConversation(button.dataset.console, button.closest("li")); }
+  function rememberConversationTabs() {
+    remember("opsbox-console-conversations", JSON.stringify(names.map(conversationOf).filter(Boolean)));
+  }
+
+  function addConversationTab(id, title) {
+    var name = CONVERSATION + id;
+    if (has(tabs, name)) { return name; }
+    var tab = document.createElement("button");
+    tab.type = "button";
+    tab.className = "tab conversation-tab";
+    tab.id = "tab-conversation-" + id;
+    tab.setAttribute("role", "tab");
+    tab.setAttribute("aria-selected", "false");
+    tab.setAttribute("aria-controls", "pane-conversation-" + id);
+    var icon = document.createElement("span");
+    icon.className = "activity";
+    icon.setAttribute("aria-hidden", "true");
+    var label = document.createElement("span");
+    label.className = "label";
+    label.textContent = title;
+    tab.append(icon, label);
+    strip.appendChild(tab);
+    var pane = document.createElement("div");
+    pane.className = "terminal";
+    pane.id = "pane-conversation-" + id;
+    pane.setAttribute("role", "tabpanel");
+    pane.setAttribute("aria-labelledby", tab.id);
+    pane.hidden = true;
+    frame.appendChild(pane);
+    // Closing the tab leaves the conversation open: Close in its row ends it.
+    var bar = document.createElement("div");
+    bar.className = "actions";
+    bar.hidden = true;
+    var close = document.createElement("button");
+    close.type = "button";
+    close.className = "secondary";
+    close.textContent = "Close tab";
+    close.addEventListener("click", function () { removeConversationTab(name); });
+    bar.appendChild(close);
+    panelhead.appendChild(bar);
+    tabs[name] = tab;
+    panes[name] = pane;
+    actions[name] = bar;
+    titles[name] = title;
+    names.push(name);
+    wireTab(name);
+    showActivity(name);
+    rememberConversationTabs();
+    return name;
+  }
+
+  function removeConversationTab(name) {
+    if (!has(tabs, name)) { return; }
+    if (terminals[name]) {
+      terminals[name].disconnect();
+      terminals[name].term.dispose();
+      delete terminals[name];
+    }
+    [tabs, panes, actions].forEach(function (map) {
+      map[name].remove();
+      delete map[name];
     });
-    window.addEventListener("resize", function () {
-      if (shownConversation) { conversationTerms[shownConversation].terminal.fit(); }
+    delete titles[name];
+    names.splice(names.indexOf(name), 1);
+    rememberConversationTabs();
+    if (active === name) { show(names[0]); }
+  }
+
+  function showActivity(name) {
+    var id = conversationOf(name);
+    var held = has(heldStatus, id) ? heldStatus[id] : null;
+    var known = held && typeof held.activity === "string" && has(ACTIVITY, held.activity) ? held.activity : null;
+    var icon = tabs[name].querySelector(".activity");
+    icon.hidden = !known;
+    icon.className = "activity" + (known ? " activity-" + known : "");
+    icon.textContent = known ? ACTIVITY[known][0] : "";
+    // The whole title on hover, as the tab cuts it short, and what it's doing in words.
+    tabs[name].title = titles[name] + (known ? " — " + ACTIVITY[known][1] : "");
+    tabs[name].setAttribute("aria-label", titles[name] + (known ? ", " + ACTIVITY[known][1] : ""));
+  }
+
+  // The tabs open before the reload, for conversations still held open, and
+  // the one that was in view.
+  function restoreConversationTabs() {
+    var held = heldConversations();
+    var saved;
+    try { saved = JSON.parse(remembered("opsbox-console-conversations") || "[]"); } catch (err) { saved = []; }
+    (Array.isArray(saved) ? saved : []).forEach(function (id) {
+      if (typeof id === "string" && has(held, id)) { addConversationTab(id, held[id]); }
     });
-    document.addEventListener("visibilitychange", function () {
-      if (!shownConversation) { return; }
-      var shown = conversationTerms[shownConversation].terminal;
-      if (document.hidden) { shown.disconnect(); } else { shown.connect(); }
+    rememberConversationTabs();
+    var last = remembered("opsbox-console-tab");
+    if (conversationOf(last) && has(tabs, last)) { active = last; }
+  }
+
+  /* ── copy and paste, for a phone ───────────────────────────────────────── */
+
+  // A phone can't select a terminal's text or reach its paste menu. A box of
+  // plain text can do both, and needs no clipboard permission, which this page
+  // (plain HTTP) couldn't ask for anyway.
+  var pasteDialog = document.getElementById("paste-dialog");
+  var copyDialog = document.getElementById("copy-dialog");
+  if (pasteDialog && copyDialog && window.Terminal) {
+    var pasteArea = document.getElementById("paste-text");
+    var pastingInto = null;
+    pasteButton.addEventListener("click", function () {
+      pastingInto = active;
+      pasteArea.value = "";
+      pasteDialog.showModal();
+      pasteArea.focus();
     });
+    pasteDialog.querySelector("form").addEventListener("submit", function (event) {
+      var target = terminals[pastingInto];
+      if (target && event.submitter && event.submitter.value === "ok" && pasteArea.value) {
+        // As a paste, not as typing: with bracketed paste on, a newline in it
+        // doesn't send a prompt half-written.
+        target.term.paste(pasteArea.value);
+      }
+      // After the dialog has closed and handed focus back to the button.
+      if (target) { setTimeout(function () { target.term.focus(); }, 0); }
+    });
+
+    var copyArea = document.getElementById("copy-text");
+    var copyAll = document.getElementById("copy-all");
+    var said = function (text) {
+      copyAll.textContent = text;
+      setTimeout(function () { copyAll.textContent = "Copy all"; }, 1500);
+    };
+    document.getElementById("term-copy").addEventListener("click", function () {
+      var current = terminals[active];
+      copyArea.value = current ? screenText(current.term) : "";
+      copyDialog.showModal();
+      copyArea.scrollTop = copyArea.scrollHeight;
+    });
+    copyAll.addEventListener("click", function () {
+      if (window.isSecureContext && navigator.clipboard) {
+        navigator.clipboard.writeText(copyArea.value).then(function () { said("Copied"); }, function () { said("Copy failed"); });
+        return;
+      }
+      // Selected where it is: behind a modal dialog, the page can't be selected.
+      var copied = false;
+      copyArea.focus();
+      copyArea.setSelectionRange(0, copyArea.value.length);
+      try { copied = document.execCommand("copy"); } catch (err) { copied = false; }
+      said(copied ? "Copied" : "Copy failed");
+    });
+  }
+
+  // Everything the terminal holds, scrollback too, as lines of plain text. A
+  // line the terminal wrapped is still one line of what was written.
+  function screenText(term) {
+    var buffer = term.buffer.active;
+    var lines = [];
+    for (var i = 0; i < buffer.length; i++) {
+      var line = buffer.getLine(i);
+      if (!line) { continue; }
+      var text = line.translateToString(false);
+      if (line.isWrapped && lines.length) { lines[lines.length - 1] += text; } else { lines.push(text); }
+    }
+    lines = lines.map(function (text) { return text.replace(/\s+$/, ""); });
+    while (lines.length && !lines[lines.length - 1]) { lines.pop(); }
+    return lines.join("\n");
   }
 
   /* ── Manage active conversations: folded away, and a tab per provider ─── */
@@ -776,8 +976,6 @@
     conversationsBody.hidden = folded;
     // Folded, the tabs would switch panes no one can see.
     if (conversationsTabList) { conversationsTabList.hidden = folded; }
-    // A folded box holds no stream, like a hidden tab.
-    if (folded) { hideConversation(); }
   }
   if (conversationsToggle && conversationsBody) {
     foldConversations(remembered("opsbox-conversations-folded") === "1");
@@ -799,7 +997,6 @@
       conversationTabs[other].setAttribute("aria-selected", other === name ? "true" : "false");
       document.getElementById(conversationTabs[other].getAttribute("aria-controls")).hidden = other !== name;
     });
-    if (name !== "claude") { hideConversation(); }
     remember("opsbox-conversations-tab", name);
   }
   if (conversationTabNames.length) {
@@ -837,11 +1034,16 @@
 
   /* ── keeping the state current, without a reload ───────────────────────── */
 
+  // A reload would lose what's half done in one.
+  function anyDialogOpen() { return Boolean(document.querySelector("dialog[open]")); }
+
   function showStatus() {
     var badge = document.getElementById("rc-status");
     var detail = document.getElementById("rc-detail");
-    var state = remoteStatus[active];
-    badge.hidden = active === "shell";
+    var id = conversationOf(active);
+    var state = id ? (has(heldStatus, id) ? heldStatus[id] : null) : remoteStatus[active];
+    // A conversation's tab shows that conversation's state, once there is one.
+    badge.hidden = active === "shell" || (id !== null && !state);
     detail.hidden = active !== "rc";
     if (state) {
       badge.className = "status state-" + state.state;
@@ -863,6 +1065,10 @@
   function apply(status) {
     var rc = status.rc;
     remoteStatus = { rc: rc, codex: status.codex };
+    if (status.conversations) {
+      heldStatus = status.conversations;
+      names.forEach(function (name) { if (conversationOf(name)) { showActivity(name); } });
+    }
     var questionText = document.getElementById("rc-question-text");
     if (questionText) { questionText.textContent = rc.question || ""; }
     // What a click answers: the question on the screen, not whichever comes next.
@@ -880,13 +1086,13 @@
     reconnect(status);
     // Only a status that lists them can say one changed: reloading on a status
     // without the list would reload for ever.
-    if (status.conversations && applyConversations(status.conversations) && !dialog.open) { location.reload(); return; }
+    if (status.conversations && applyConversations(status.conversations) && !anyDialogOpen()) { location.reload(); return; }
     // "Couldn't tell" isn't a change: reloading on one failed check would lose
     // whatever is half typed.
     var signedIn = status.box.loggedIn ? "1" : "0";
     var codexSignedIn = status.codexSignedIn ? "1" : "0";
     if ((!status.box.unknown && signedIn !== document.body.dataset.signedIn ||
-         codexSignedIn !== document.body.dataset.signedCodex) && !dialog.open) { location.reload(); }
+         codexSignedIn !== document.body.dataset.signedCodex) && !anyDialogOpen()) { location.reload(); }
   }
 
   // One at a time: a slow answer must not pile up polls until they hold all the

@@ -458,49 +458,123 @@
     ];
   }
 
-  // Manage active conversations: its tabs, its console, and folding it away,
-  // remembered across a reload.
+  // Manage active conversations: its tabs, and folding it away, remembered
+  // across a reload. Console on a held conversation: a tab of its own in the
+  // Console box, kept through the reload too. Then Close tab, Paste, Copy, and
+  // a tap on a terminal.
   function conversationsBox() {
-    // Where the console opened: inside the row whose button was clicked, on a
-    // line of its own under the row's text, the row's full width.
-    var placement = function (row) {
-      var frame = byId("conversation-frame");
-      var box = frame.getBoundingClientRect(), rowBox = row.getBoundingClientRect();
-      return {
-        inRow: frame.parentElement === row,
-        belowText: box.top >= row.querySelector(".rowmain").getBoundingClientRect().bottom,
-        fullWidth: Math.abs(box.width - rowBox.width) < 2,
-        inView: box.top >= 0 && box.top < window.innerHeight
-      };
-    };
     var heldRows = function () {
       return Array.prototype.map.call(document.querySelectorAll("#conversations [data-console]"),
         function (button) { return button.closest("li"); });
     };
+    var conversationTabs = function () {
+      return Array.prototype.map.call(document.querySelectorAll("#console .conversation-tab"), function (tab) {
+        var icon = tab.querySelector(".activity");
+        return {
+          label: tab.querySelector(".label").textContent,
+          tooltip: tab.title,
+          selected: tab.getAttribute("aria-selected"),
+          icon: icon.hidden ? null : icon.textContent,
+          iconClass: icon.className
+        };
+      });
+    };
+    var shownPane = function () {
+      var panes = Array.prototype.filter.call(document.querySelectorAll("#console .termframe > .terminal"), function (pane) {
+        return !pane.hidden;
+      });
+      return panes.map(function (pane) { return pane.id; });
+    };
+    var shownActions = function () {
+      return Array.prototype.filter.call(document.querySelectorAll("#console .panelhead > .actions"), function (bar) {
+        return !bar.hidden;
+      }).map(function (bar) { return bar.textContent; });
+    };
+    var focusedTerminal = function () {
+      var area = document.activeElement;
+      return area && area.classList.contains("xterm-helper-textarea") ? area.closest(".termframe > .terminal").id : null;
+    };
+    var touch = function (target, from, to) {
+      var at = function (point) {
+        return new Touch({ identifier: 1, target: target, clientX: point[0], clientY: point[1] });
+      };
+      target.dispatchEvent(new TouchEvent("touchstart", { touches: [at(from)], changedTouches: [at(from)], bubbles: true }));
+      target.dispatchEvent(new TouchEvent("touchend", { touches: [], changedTouches: [at(to)], bubbles: true }));
+    };
+
     var before = sessionStorage.getItem("conversations-probe-reloaded");
     if (before) {
-      return [{ run: function () {
-        // What was seen before the reload, which started a new page and a new report.
-        Object.assign(report, JSON.parse(before));
-        report.afterReload = {
-          folded: byId("conversations-body").hidden,
-          expanded: byId("conversations-toggle").getAttribute("aria-expanded"),
-          codexSelected: byId("conversations-tab-codex").getAttribute("aria-selected"),
-          codexShown: !byId("conversations-codex").hidden,
-          claudeShown: !byId("conversations-claude").hidden
-        };
-        byId("conversations-toggle").click();
-        report.unfolded = !byId("conversations-body").hidden;
-      } }];
+      return [
+        { run: function () {
+          // What was seen before the reload, which started a new page and a new report.
+          Object.assign(report, JSON.parse(before));
+          report.afterReload = {
+            folded: byId("conversations-body").hidden,
+            expanded: byId("conversations-toggle").getAttribute("aria-expanded"),
+            codexSelected: byId("conversations-tab-codex").getAttribute("aria-selected"),
+            codexShown: !byId("conversations-codex").hidden,
+            claudeShown: !byId("conversations-claude").hidden,
+            tabs: conversationTabs().map(function (tab) { return [tab.label, tab.selected]; }),
+            // Before the page's first poll, three seconds in.
+            icons: conversationTabs().map(function (tab) { return tab.icon; }),
+            panes: shownPane(),
+            remembered: JSON.parse(localStorage.getItem("opsbox-console-conversations"))
+          };
+          byId("conversations-toggle").click();
+          report.unfolded = !byId("conversations-body").hidden;
+          byId("term-copy").click();
+        } },
+        { run: function () {
+          report.copy = { open: byId("copy-dialog").open, text: byId("copy-text").value };
+          byId("copy-dialog").close();
+          byId("term-paste").click();
+        } },
+        { run: function () {
+          report.pasteOpen = byId("paste-dialog").open;
+          byId("paste-text").value = "echo one\necho two";
+          byId("paste-ok").click();
+        }, pause: 600 },
+        { run: function () {
+          report.pasteClosed = !byId("paste-dialog").open;
+          // Closing the tab in view: the console goes back to its first tab.
+          document.querySelector("#console .panelhead > .actions:not([hidden]) button").click();
+        }, pause: 300 },
+        { run: function () {
+          report.afterClose = {
+            tabs: conversationTabs().map(function (tab) { return tab.label; }),
+            rcSelected: byId("tab-rc").getAttribute("aria-selected"),
+            panes: shownPane(),
+            remembered: JSON.parse(localStorage.getItem("opsbox-console-conversations"))
+          };
+          // A tap on the terminal focuses it, which brings up a phone's keyboard.
+          document.activeElement.blur();
+          touch(byId("pane-rc"), [100, 100], [102, 101]);
+          report.tapped = focusedTerminal();
+          // A swipe scrolls instead.
+          document.activeElement.blur();
+          touch(byId("pane-rc"), [100, 100], [100, 180]);
+          report.swiped = focusedTerminal();
+          // Codex's console only shows, so there's nothing to paste into.
+          byId("tab-codex").click();
+          report.pasteOnCodex = !byId("term-paste").hidden;
+        } }
+      ];
     }
     return [
       { run: function () {
         report.first = { claudeShown: !byId("conversations-claude").hidden, codexShown: !byId("conversations-codex").hidden };
-        document.querySelector("#conversations [data-console]").click();
+        window.scrollTo(0, document.body.scrollHeight);
+        heldRows()[0].querySelector("[data-console]").click();
       }, pause: 400 },
       { run: function () {
-        report.consoleOpened = !byId("conversation-frame").hidden;
-        report.firstPlacement = placement(heldRows()[0]);
+        report.firstTab = {
+          tabs: conversationTabs(),
+          panes: shownPane(),
+          actions: shownActions(),
+          // Scrolled up to the console box.
+          consoleTop: Math.round(byId("console").getBoundingClientRect().top),
+          focused: focusedTerminal()
+        };
         byId("conversations-tab-codex").click();
       } },
       { run: function () {
@@ -508,26 +582,38 @@
           codexShown: !byId("conversations-codex").hidden,
           claudeShown: !byId("conversations-claude").hidden,
           codexSelected: byId("conversations-tab-codex").getAttribute("aria-selected"),
-          consolePutAway: byId("conversation-frame").hidden,
-          // The console box's own tabs are left alone.
-          remoteControlShown: !byId("pane-rc").hidden
+          // The console box is left alone.
+          panes: shownPane()
         };
         byId("conversations-tab-codex").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
       } },
       { run: function () {
         report.afterArrow = { claudeShown: !byId("conversations-claude").hidden, focused: document.activeElement.id };
-        // Another row's Console: the frame follows it.
+        // Narrow, as on a phone: the new tab is past the strip's end, and must be scrolled to.
+        document.querySelector('#console [role="tablist"]').style.maxWidth = "220px";
         heldRows()[1].querySelector("[data-console]").click();
       }, pause: 400 },
-      // Folded with a conversation's console open: the console goes, and so do the tabs.
       { run: function () {
-        report.consoleOpenAgain = !byId("conversation-frame").hidden;
-        report.secondPlacement = placement(heldRows()[1]);
-        byId("conversations-toggle").click();
-        report.foldedWithConsole = {
-          consolePutAway: byId("conversation-frame").hidden,
-          tabsHidden: document.querySelector('#conversations [role="tablist"]').hidden
+        var strip = document.querySelector('#console [role="tablist"]');
+        var box = strip.getBoundingClientRect();
+        var chosen = strip.querySelector('[aria-selected="true"]').getBoundingClientRect();
+        report.secondTab = {
+          tabs: conversationTabs(),
+          panes: shownPane(),
+          stripScrolled: strip.scrollLeft > 0,
+          chosenInView: chosen.left >= box.left - 1 && chosen.right <= box.right + 1
         };
+        strip.style.maxWidth = "";
+        // The first one's Console again: its tab, not another.
+        heldRows()[0].querySelector("[data-console]").click();
+      }, pause: 300 },
+      { run: function () {
+        report.again = { tabs: conversationTabs().map(function (tab) { return [tab.label, tab.selected]; }) };
+        heldRows()[1].querySelector("[data-console]").click();
+      }, pause: 300 },
+      { run: function () {
+        byId("conversations-toggle").click();
+        report.foldedTabsHidden = document.querySelector('#conversations [role="tablist"]').hidden;
         byId("conversations-toggle").click();
         byId("conversations-tab-codex").click();
         byId("conversations-toggle").click();
@@ -538,6 +624,10 @@
           expanded: byId("conversations-toggle").getAttribute("aria-expanded")
         };
         sessionStorage.setItem("conversations-probe-reloaded", JSON.stringify(report));
+        // A tab kept for a conversation since closed, and something that isn't an id at all.
+        var kept = JSON.parse(localStorage.getItem("opsbox-console-conversations"));
+        localStorage.setItem("opsbox-console-conversations",
+          JSON.stringify(kept.concat(["2d8b8c50-3e4f-4071-8c1d-2e3f4a5b6c7d", 7])));
         location.reload();
       }, pause: 5000 }
     ];

@@ -63,6 +63,8 @@ class StubResumed:
         self.closed: list[str] = []
         self.calls: list[str] = []
         self.held: dict[str, StubRC] = {}
+        # What each held session is doing, as Resumed reads it from Claude Code.
+        self.activities: dict[str, str] = {}
 
     def start(self) -> None:
         self.calls.append("start")
@@ -84,7 +86,8 @@ class StubResumed:
         return self.held.get(conversation_id)
 
     def status(self) -> dict:
-        return {conversation_id: runner.status() for conversation_id, runner in self.held.items()}
+        return {conversation_id: {**runner.status(), "activity": self.activities.get(conversation_id)}
+                for conversation_id, runner in self.held.items()}
 
 
 def render_stub(ctx: dict) -> str:

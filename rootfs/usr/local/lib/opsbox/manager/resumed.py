@@ -26,6 +26,32 @@ from .sessions import _write_private
 from .supervisor import Console, RemoteControl
 
 
+# What Claude Code says a session is doing, from the file it keeps for each
+# process, ~/.claude/sessions/<pid>.json: working on a turn, ready for the
+# next prompt, waiting for an answer (a permission prompt, say), or running a
+# command typed after "!". `claude agents` reads the same files.
+ACTIVITIES = {"busy": "working", "idle": "ready", "waiting": "waiting", "shell": "shell"}
+
+# A session's file is a few hundred bytes; anything far bigger isn't one.
+MAX_SESSION_FILE = 65536
+
+
+def activity(sessions: Path, pid: int | None) -> str | None:
+    """What the claude process *pid* is doing, by its session file; None if that can't be told."""
+    if pid is None:
+        return None
+    try:
+        with open(sessions / f"{pid}.json", "rb") as file:
+            raw = file.read(MAX_SESSION_FILE + 1)
+        if len(raw) > MAX_SESSION_FILE:
+            return None
+        data = json.loads(raw)
+    except (OSError, ValueError, RecursionError):
+        return None
+    status = data.get("status") if isinstance(data, dict) else None
+    return ACTIVITIES.get(status) if isinstance(status, str) else None
+
+
 def _remote_control(title: str) -> str:
     """The flag that names the session in the app after *title*, or leaves it to the app if there's none.
 
@@ -157,10 +183,17 @@ class Resumed:
             return self._held.get(conversation_id)
 
     def status(self) -> dict[str, dict]:
-        """Each held conversation's supervisor status, by id."""
+        """Each held conversation's supervisor status, by id, with what its session is doing."""
         with self._lock:
             held = dict(self._held)
-        return {conversation_id: runner.status() for conversation_id, runner in held.items()}
+        sessions = self.home / ".claude" / "sessions"
+        result = {}
+        for conversation_id, runner in held.items():
+            status = runner.status()
+            # Only while it runs: a file left by a process that has gone names its pid, not this one.
+            pid = status["pid"] if status["state"] == "running" else None
+            result[conversation_id] = {**status, "activity": activity(sessions, pid)}
+        return result
 
     def _folder(self, conversation: Conversation) -> str:
         """Where to resume it: the folder it began in, if that's still a folder under the box's home."""

@@ -14,6 +14,7 @@ the probe come from Stocktake's tests/test_visual.py.
 from __future__ import annotations
 
 import base64
+import copy
 import http.server
 import json
 import os
@@ -229,25 +230,23 @@ def test_the_page_fits_and_lines_up(state: str, width: str) -> None:
     assert not found, f"{state} at {width} ({WIDTHS[width]}px):\n  " + "\n  ".join(found[:8])
 
 
-def opened_console(html: str) -> str:
-    """*html* with a held conversation's console open under its row, as the page's script leaves it.
-
-    In the terminal's place, a box as wide as xterm's screen after a fit at a
-    desktop's width: a fixed pixel width.
-    """
-    script = ('<script>var frame = document.getElementById("conversation-frame");'
-              'document.querySelector("#conversations [data-console]").closest("li").appendChild(frame);'
-              'frame.hidden = false; var pane = document.createElement("div"); pane.className = "terminal";'
-              'var screen = document.createElement("div"); screen.style.cssText = "width: 640px; height: 10px";'
-              'pane.appendChild(screen); frame.appendChild(pane);</script>')
+def with_conversation_tabs(html: str, count: int) -> str:
+    """*html* with *count* conversations' tabs in the console, as the page's script adds them."""
+    script = ('<script>var strip = document.querySelector('#console [role="tablist"]');'
+              f'for (var i = 0; i < {count}; i++) {{'
+              'var tab = document.createElement("button"); tab.type = "button"; tab.className = "tab conversation-tab";'
+              'tab.setAttribute("role", "tab"); var icon = document.createElement("span");'
+              'icon.className = "activity activity-working"; icon.textContent = "\u25d0";'
+              'var label = document.createElement("span"); label.className = "label";'
+              'label.textContent = "Why the nightly backup job of the photo library fails, number " + i;'
+              'tab.append(icon, label); strip.appendChild(tab); }</script>')
     return html.replace("</main>", "</main>" + script, 1)
 
 
 @pytest.mark.parametrize("width", sorted(WIDTHS))
-def test_a_conversation_console_fits_under_its_row(width: str) -> None:
-    """The row's width, not the terminal's: fit() measures the frame, so a frame held open by the
-    terminal would never shrink to a phone."""
-    found = probe(opened_console(standalone(context())), WIDTHS[width])
+def test_many_conversation_tabs_scroll_rather_than_widen_the_page(width: str) -> None:
+    """The console's tabs stay on one line that scrolls sideways, on a phone too."""
+    found = probe(with_conversation_tabs(standalone(context()), 8), WIDTHS[width])
     assert not found, f"at {width}:\n  " + "\n  ".join(found[:8])
 
 
@@ -315,7 +314,8 @@ def in_a_real_browser(ctx: dict, *, drive: str = "", after_upload: dict | None =
         "conversations": {
             row["id"]: {"state": row["held"]["state"],
                         "symbol": render.conversation_status(row["held"]["state"])[0],
-                        "word": render.conversation_status(row["held"]["state"])[1]}
+                        "word": render.conversation_status(row["held"]["state"])[1],
+                        "activity": row["held"].get("activity")}
             for row in ctx.get("conversations", {}).get("rows", []) if row["held"]
         },
     }
@@ -341,6 +341,8 @@ def in_a_real_browser(ctx: dict, *, drive: str = "", after_upload: dict | None =
             elif self.path.startswith("/static/") and name in files:
                 kinds = {".css": "text/css", ".svg": "image/svg+xml"}
                 self.reply(200, files[name], kinds.get(Path(name).suffix, "text/javascript"))
+            elif self.path.startswith("/conversations/console?"):
+                self.reply(200, reset, "text/event-stream")
             elif self.path in streams:
                 streams[self.path] += 1
                 if self.path == "/console" and streams[self.path] == 2:
@@ -485,25 +487,64 @@ def test_controls_target_the_selected_provider_or_shell() -> None:
     assert "/shell/restart" in post_paths
 
 
-def test_the_conversations_box_switches_tabs_and_folds_away() -> None:
-    """A tab per provider, without touching the console's tabs; folded and on Codex's tab, it stays so after a reload."""
-    report, requests, _ = in_a_real_browser(STATES["both-providers"], drive="conversations")
+def test_the_conversations_box_and_conversation_tabs() -> None:
+    """The box: a tab per provider, folded and on Codex's tab after a reload. Console on a held
+    conversation: a tab in the Console box, one per conversation, with what it's doing, kept
+    through the reload. Close tab, Paste and Copy, and a tap that focuses the terminal."""
+    ctx = copy.deepcopy(STATES["both-providers"])
+    first, second = ctx["conversations"]["rows"][:2]
+    second["held"]["activity"] = "working"
+    report, requests, _ = in_a_real_browser(ctx, drive="conversations")
     assert report["violations"] == []
     assert report["first"] == {"claudeShown": True, "codexShown": False}
-    assert report["consoleOpened"] is True
-    # Under the row whose Console was clicked, not under the whole list; then under the next one clicked.
-    placed = {"inRow": True, "belowText": True, "fullWidth": True, "inView": True}
-    assert report["firstPlacement"] == placed
+
+    # A tab of its own, in view and typed into; Close tab in place of Stop and Restart.
+    assert report["firstTab"]["tabs"] == [{"label": first["title"], "tooltip": first["title"], "selected": "true",
+                                           "icon": None, "iconClass": "activity"}]
+    assert report["firstTab"]["panes"] == [f"pane-conversation-{first['id']}"]
+    assert report["firstTab"]["actions"] == ["Close tab"]
+    assert 0 <= report["firstTab"]["consoleTop"] <= 80
+    assert report["firstTab"]["focused"] == f"pane-conversation-{first['id']}"
+    # The conversations box's own tabs leave the console alone.
     assert report["onCodex"] == {"codexShown": True, "claudeShown": False, "codexSelected": "true",
-                                 "consolePutAway": True, "remoteControlShown": True}
+                                 "panes": [f"pane-conversation-{first['id']}"]}
     assert report["afterArrow"] == {"claudeShown": True, "focused": "conversations-tab-claude"}
-    assert report["consoleOpenAgain"] is True
-    assert report["secondPlacement"] == placed
-    assert report["foldedWithConsole"] == {"consolePutAway": True, "tabsHidden": True}
+
+    # A second conversation, working: Claude Code's working symbol and colour, and the word on hover.
+    tabs = report["secondTab"]["tabs"]
+    assert [tab["selected"] for tab in tabs] == ["false", "true"]
+    assert tabs[1] == {"label": second["title"], "tooltip": f"{second['title']} \u2014 Working\u2026",
+                       "selected": "true", "icon": "\u25d0", "iconClass": "activity activity-working"}
+    # In a strip too narrow for every tab, it scrolls sideways to the new one.
+    assert report["secondTab"]["stripScrolled"] is True
+    assert report["secondTab"]["chosenInView"] is True
+    # The first one's Console again goes to its tab.
+    assert report["again"]["tabs"] == [[first["title"], "true"], [second["title"], "false"]]
+
+    assert report["foldedTabsHidden"] is True
     assert report["folded"] == {"hidden": True, "expanded": "false"}
+    # After the reload: both tabs back, and the one that was in view.
     assert report["afterReload"] == {"folded": True, "expanded": "false", "codexSelected": "true",
-                                     "codexShown": True, "claudeShown": False}
+                                     "codexShown": True, "claudeShown": False,
+                                     "tabs": [[first["title"], "false"], [second["title"], "true"]],
+                                     "icons": [None, "\u25d0"],
+                                     "panes": [f"pane-conversation-{second['id']}"],
+                                     # Only conversations still open come back.
+                                     "remembered": [first["id"], second["id"]]}
     assert report["unfolded"] is True
+
+    # Copy shows the terminal's text; Paste sends to that conversation, as a paste.
+    assert report["copy"]["open"] is True and "hello from the console" in report["copy"]["text"]
+    assert report["pasteOpen"] is True and report["pasteClosed"] is True
+    sent = [fields for method, path, fields in requests if method == "POST" and path == "/conversations/input"]
+    assert {"id": second["id"], "data": "echo one\recho two", "csrf": "c" * 43} in sent or any(
+        fields.get("id") == second["id"] and "echo one\recho two" in fields.get("data", "") for fields in sent)
+
+    # Close tab: gone, forgotten, and the console back on its first tab.
+    assert report["afterClose"] == {"tabs": [first["title"]], "rcSelected": "true", "panes": ["pane-rc"],
+                                    "remembered": [first["id"]]}
+    assert report["tapped"] == "pane-rc" and report["swiped"] is None
+    assert report["pasteOnCodex"] is False
     assert [path for method, path, _ in requests if method == "GET" and path == "/"] == ["/", "/"]
 
 
