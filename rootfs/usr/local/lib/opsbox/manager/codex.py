@@ -74,7 +74,8 @@ class LoginFlow:
                 if message.get("method") == "account/login/completed" and isinstance(params := message.get("params"), dict):
                     # The grace period starts at approval, even if Finish is clicked much later.
                     self.completions.put((monotonic(), params))
-                elif "id" in message:
+                # A request from Codex has an id too, but it's not the reply to ours.
+                elif "id" in message and "method" not in message:
                     self.replies.put(message)
         except (OSError, ValueError):
             pass
