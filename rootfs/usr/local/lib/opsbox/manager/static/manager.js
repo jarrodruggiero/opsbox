@@ -692,7 +692,7 @@
     });
   }
 
-  /* ── a held conversation's console: one at a time, under the list ─────── */
+  /* ── a held conversation's console: one at a time, under its own row ──── */
 
   var conversationFrame = document.getElementById("conversation-frame");
   var conversationTerms = {};
@@ -708,11 +708,13 @@
   }
 
   // The same button again puts it away. Like the other terminals, only the one
-  // in view holds a stream.
-  function showConversation(id) {
+  // in view holds a stream. The frame moves to the row whose button opened it,
+  // rather than staying under the whole list, which may be screens away.
+  function showConversation(id, row) {
     var again = shownConversation === id;
     hideConversation();
     if (again) { return; }
+    if (row) { row.appendChild(conversationFrame); }
     var entry = conversationTerms[id];
     if (!entry) {
       var pane = document.createElement("div");
@@ -734,13 +736,16 @@
     shownConversation = id;
     entry.terminal.fit();
     entry.terminal.connect();
+    // Scrolled first: focus then leaves the prompt where the browser puts it,
+    // clear of a phone's keyboard.
+    conversationFrame.scrollIntoView({ block: "nearest" });
     entry.terminal.term.focus();
   }
 
   if (conversationFrame && window.Terminal) {
     document.addEventListener("click", function (event) {
       var button = event.target.closest("[data-console]");
-      if (button) { showConversation(button.dataset.console); }
+      if (button) { showConversation(button.dataset.console, button.closest("li")); }
     });
     window.addEventListener("resize", function () {
       if (shownConversation) { conversationTerms[shownConversation].terminal.fit(); }

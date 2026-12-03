@@ -193,11 +193,12 @@ def cmd_remote_control() -> int:
     return 0
 
 
-def cmd_resume_remote_control(conversation: str) -> int:
-    """Simulate `claude --resume <id> --remote-control`: an interactive session the app can reach.
+def cmd_resume_remote_control(conversation: str, name: str | None) -> int:
+    """Simulate `claude --resume <id> --remote-control[=<name>]`: an interactive session the app can reach.
 
     Prints which conversation it resumed and where, appends the same to
-    FAKE_CLAUDE_LOG if set, then sleeps until killed. If FAKE_RESUME_EXIT is
+    FAKE_CLAUDE_LOG if set, and the name it was given (or null) as a JSON
+    line to FAKE_CLAUDE_NAMES if set, then sleeps until killed. If FAKE_RESUME_EXIT is
     set, it exits with that status after FAKE_RESUME_AFTER seconds (default 0.2),
     as /exit from the app does with 0. FAKE_RESUME_TERM_EXIT makes SIGTERM
     exit with that status.
@@ -215,6 +216,10 @@ def cmd_resume_remote_control(conversation: str) -> int:
     if log:
         with open(log, "a") as f:
             f.write(f"resume {conversation} {os.getcwd()}\n")
+    names = os.environ.get("FAKE_CLAUDE_NAMES")
+    if names:
+        with open(names, "a") as f:
+            f.write(json.dumps(name) + "\n")
     code = os.environ.get("FAKE_RESUME_EXIT")
     if code is not None:
         time.sleep(float(os.environ.get("FAKE_RESUME_AFTER", "0.2")))
@@ -249,7 +254,9 @@ def main() -> int:
     elif args[:2] == ["remote-control"]:
         return cmd_remote_control()
     elif len(args) == 3 and args[0] == "--resume" and args[2] == "--remote-control":
-        return cmd_resume_remote_control(args[1])
+        return cmd_resume_remote_control(args[1], None)
+    elif len(args) == 3 and args[0] == "--resume" and args[2].startswith("--remote-control="):
+        return cmd_resume_remote_control(args[1], args[2].removeprefix("--remote-control="))
     else:
         return 64
 

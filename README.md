@@ -76,11 +76,12 @@ newest first. The arrow by the heading folds the box away, and the page
 remembers that, and the tab, in this browser.
 
 - **Claude Code:** Open puts a conversation back in the Claude app with its
-  history. The manager runs `claude --resume <id> --remote-control` for it, with
-  a console of its own for anything it asks at start. It stays open, through
-  restarts too, until you close it on the page or `/exit` it in the app. A
-  conversation already running, under Remote Control or in a shell, isn't
-  opened twice.
+  history. The manager runs `claude --resume <id> --remote-control=<title>` for
+  it, with a console of its own under its row. In the app it carries the title
+  the page shows. The first time, it's a new entry there, and the app's earlier
+  entry for it, if there is one, stays offline. It stays open, through restarts
+  too, until you close it on the page or `/exit` it in the app. A conversation already running, under
+  Remote Control or in a shell, isn't opened twice.
 - **Claude Code titles:** a conversation's title is the name you gave it
   (`/rename`, or a rename in claude.ai, which Claude Code copies to the box),
   then Claude's own title, then your first prompt. The app's automatic titles

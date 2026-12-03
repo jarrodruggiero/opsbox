@@ -461,6 +461,22 @@
   // Manage active conversations: its tabs, its console, and folding it away,
   // remembered across a reload.
   function conversationsBox() {
+    // Where the console opened: inside the row whose button was clicked, on a
+    // line of its own under the row's text, the row's full width.
+    var placement = function (row) {
+      var frame = byId("conversation-frame");
+      var box = frame.getBoundingClientRect(), rowBox = row.getBoundingClientRect();
+      return {
+        inRow: frame.parentElement === row,
+        belowText: box.top >= row.querySelector(".rowmain").getBoundingClientRect().bottom,
+        fullWidth: Math.abs(box.width - rowBox.width) < 2,
+        inView: box.top >= 0 && box.top < window.innerHeight
+      };
+    };
+    var heldRows = function () {
+      return Array.prototype.map.call(document.querySelectorAll("#conversations [data-console]"),
+        function (button) { return button.closest("li"); });
+    };
     var before = sessionStorage.getItem("conversations-probe-reloaded");
     if (before) {
       return [{ run: function () {
@@ -484,6 +500,7 @@
       }, pause: 400 },
       { run: function () {
         report.consoleOpened = !byId("conversation-frame").hidden;
+        report.firstPlacement = placement(heldRows()[0]);
         byId("conversations-tab-codex").click();
       } },
       { run: function () {
@@ -499,11 +516,13 @@
       } },
       { run: function () {
         report.afterArrow = { claudeShown: !byId("conversations-claude").hidden, focused: document.activeElement.id };
-        document.querySelector("#conversations [data-console]").click();
+        // Another row's Console: the frame follows it.
+        heldRows()[1].querySelector("[data-console]").click();
       }, pause: 400 },
       // Folded with a conversation's console open: the console goes, and so do the tabs.
       { run: function () {
         report.consoleOpenAgain = !byId("conversation-frame").hidden;
+        report.secondPlacement = placement(heldRows()[1]);
         byId("conversations-toggle").click();
         report.foldedWithConsole = {
           consolePutAway: byId("conversation-frame").hidden,

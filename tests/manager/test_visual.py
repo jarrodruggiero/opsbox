@@ -229,6 +229,28 @@ def test_the_page_fits_and_lines_up(state: str, width: str) -> None:
     assert not found, f"{state} at {width} ({WIDTHS[width]}px):\n  " + "\n  ".join(found[:8])
 
 
+def opened_console(html: str) -> str:
+    """*html* with a held conversation's console open under its row, as the page's script leaves it.
+
+    In the terminal's place, a box as wide as xterm's screen after a fit at a
+    desktop's width: a fixed pixel width.
+    """
+    script = ('<script>var frame = document.getElementById("conversation-frame");'
+              'document.querySelector("#conversations [data-console]").closest("li").appendChild(frame);'
+              'frame.hidden = false; var pane = document.createElement("div"); pane.className = "terminal";'
+              'var screen = document.createElement("div"); screen.style.cssText = "width: 640px; height: 10px";'
+              'pane.appendChild(screen); frame.appendChild(pane);</script>')
+    return html.replace("</main>", "</main>" + script, 1)
+
+
+@pytest.mark.parametrize("width", sorted(WIDTHS))
+def test_a_conversation_console_fits_under_its_row(width: str) -> None:
+    """The row's width, not the terminal's: fit() measures the frame, so a frame held open by the
+    terminal would never shrink to a phone."""
+    found = probe(opened_console(standalone(context())), WIDTHS[width])
+    assert not found, f"at {width}:\n  " + "\n  ".join(found[:8])
+
+
 def test_the_probe_can_see_a_page_too_wide() -> None:
     """A page with a 2000px-wide element must be reported, or every pass above means nothing."""
     html = standalone(context()).replace("</main>", '<div class="detail">' + "x" * 400 + "</div></main>")
@@ -469,10 +491,14 @@ def test_the_conversations_box_switches_tabs_and_folds_away() -> None:
     assert report["violations"] == []
     assert report["first"] == {"claudeShown": True, "codexShown": False}
     assert report["consoleOpened"] is True
+    # Under the row whose Console was clicked, not under the whole list; then under the next one clicked.
+    placed = {"inRow": True, "belowText": True, "fullWidth": True, "inView": True}
+    assert report["firstPlacement"] == placed
     assert report["onCodex"] == {"codexShown": True, "claudeShown": False, "codexSelected": "true",
                                  "consolePutAway": True, "remoteControlShown": True}
     assert report["afterArrow"] == {"claudeShown": True, "focused": "conversations-tab-claude"}
     assert report["consoleOpenAgain"] is True
+    assert report["secondPlacement"] == placed
     assert report["foldedWithConsole"] == {"consolePutAway": True, "tabsHidden": True}
     assert report["folded"] == {"hidden": True, "expanded": "false"}
     assert report["afterReload"] == {"folded": True, "expanded": "false", "codexSelected": "true",
