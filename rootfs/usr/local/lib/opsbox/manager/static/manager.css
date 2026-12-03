@@ -48,6 +48,12 @@
   --accent: #0f766e;
   --accent-grad: linear-gradient(135deg, #115e59, #0f766e);
   --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
+  /* A session's state, in Claude Code's hues; darker here to read on a light
+     tab (each over 4:1). */
+  --act-ready: #0a7a35;
+  --act-working: #b35400;
+  --act-waiting: #3451d1;
+  --act-shell: #c2186b;
   --wash: radial-gradient(1200px 460px at 18% -12%, color-mix(in srgb, var(--accent) 20%, transparent) 0%, transparent 68%);
 }
 
@@ -71,6 +77,12 @@
     --on-accent: #0b0f11;
     --accent: #2dd4bf;
     --accent-grad: linear-gradient(135deg, #2dd4bf, #5eead4);
+    /* Claude Code's own: its list of sessions colours idle, busy and waiting
+       these, and a "!" command's border is its shell colour. */
+    --act-ready: rgb(0 215 95);
+    --act-working: rgb(255 149 0);
+    --act-waiting: rgb(95 135 255);
+    --act-shell: rgb(253 93 177);
   }
 }
 
@@ -419,9 +431,16 @@ label.check input { width: 1rem; height: 1rem; min-height: 0; margin: 0; accent-
 
 /* ── the console ───────────────────────────────────────────────────────── */
 
+/* One line that scrolls sideways when it's full, as Stocktake's year tabs do.
+   Allowed to be narrower than its tabs, or it would never scroll and the page
+   would widen instead: min-width 0, and max-width 100% so the strip and the
+   box around it can't each size themselves from the other. */
 .tabs {
   display: inline-flex;
-  flex-wrap: wrap;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
   gap: 2px;
   padding: 2px;
   background: var(--sunken);
@@ -429,6 +448,7 @@ label.check input { width: 1rem; height: 1rem; min-height: 0; margin: 0; accent-
   border-radius: var(--radius-sm);
 }
 button.tab {
+  flex: none;
   min-height: var(--control-small);
   padding: 0 0.8rem;
   border: 0;
@@ -439,6 +459,20 @@ button.tab {
 }
 button.tab:hover { color: var(--text); }
 button.tab[aria-selected="true"] { background: var(--panel-solid); color: var(--text); box-shadow: var(--shadow-sm); }
+/* The tabs fill the line beside the actions before they scroll, and on a
+   phone take a line of their own above them. */
+#console .headgroup { flex: 1 1 20rem; max-width: 100%; }
+/* A conversation's tab: what it's doing, then its title, cut short. The
+   whole title is the tab's tooltip. */
+button.tab.conversation-tab { display: inline-flex; align-items: center; gap: 0.4rem; max-width: 13rem; }
+.conversation-tab .label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.activity { flex: none; width: 1ch; text-align: center; font-weight: 700; line-height: 1; }
+.activity-ready { color: var(--act-ready); }
+.activity-working { color: var(--act-working); animation: turning 1.6s linear infinite; }
+.activity-waiting { color: var(--act-waiting); }
+.activity-shell { color: var(--act-shell); font-family: var(--mono); }
+@keyframes turning { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .activity-working { animation: none; } }
 
 /* Always near-black, in both themes: it's a terminal. */
 .termframe {
@@ -451,12 +485,19 @@ button.tab[aria-selected="true"] { background: var(--panel-solid); color: var(--
 .terminal { width: 100%; height: 100%; overflow: hidden; }
 /* xterm's own stylesheet paints this black, which shows as a stripe under the
    last row. */
-#console .terminal .xterm .xterm-viewport,
-#conversations .terminal .xterm .xterm-viewport { background-color: #0b0f11; }
-/* A conversation's console, under the row that opened it: a line of its own,
-   the row's full width. min-width 0, or the terminal's own pixel width, from its
-   last fit, would hold the row open wider than a phone. */
-.row > .termframe { flex: 0 0 100%; min-width: 0; margin-top: var(--sp-1); }
+#console .terminal .xterm .xterm-viewport { background-color: #0b0f11; }
+/* Paste and Copy, under the terminal: for a phone, which can't do either in it. */
+.termtools { display: flex; justify-content: flex-end; gap: var(--sp-2); margin-top: var(--sp-2); }
+#paste-dialog textarea, #copy-dialog textarea {
+  margin-top: var(--sp-3);
+  font-family: var(--mono);
+  font-size: var(--fs-small);
+  resize: vertical;
+}
+#copy-dialog { max-width: min(48rem, 92vw); }
+/* The heading names the box too, so it reads as the heading it is. */
+dialog h2 label { margin: 0; font: inherit; }
+#copy-dialog textarea { white-space: pre; overflow-x: auto; }
 
 /* ── what happened ─────────────────────────────────────────────────────── */
 

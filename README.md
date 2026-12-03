@@ -68,7 +68,9 @@ with a fresh one. Shells survive a page reload and close after 12 hours
 unviewed with nothing running. Shell output stays out of `docker logs`.
 The Claude Code tab streams the CLI's terminal, including its session display.
 The Codex tab shows the daemon's connection and retry messages. The manager
-retries remote connections after failures.
+retries remote connections after failures. On a phone, tap the console to type.
+**Paste** and **Copy** open a box of plain text, for when a phone can't paste
+into a terminal or select its text.
 
 **Manage active conversations** has a tab for each provider. Each tab lists
 the open conversations first. The rest are under **Show past conversations**,
@@ -77,11 +79,16 @@ remembers that, and the tab, in this browser.
 
 - **Claude Code:** Open puts a conversation back in the Claude app with its
   history. The manager runs `claude --resume <id> --remote-control=<title>` for
-  it, with a console of its own under its row. In the app it carries the title
-  the page shows. The first time, it's a new entry there, and the app's earlier
-  entry for it, if there is one, stays offline. It stays open, through restarts
-  too, until you close it on the page or `/exit` it in the app. A conversation already running, under
-  Remote Control or in a shell, isn't opened twice.
+  it, so in the app it carries the title the page shows. The first time, it's a
+  new entry there, and the app's earlier entry for it, if there is one, stays
+  offline. It stays open, through restarts too, until you close it on the page
+  or `/exit` it in the app. A conversation already running, under Remote Control
+  or in a shell, isn't opened twice.
+- **Claude Code consoles:** Console on an open conversation adds a tab for it
+  beside Shell. The tab's mark shows what the session is doing: ◐ working,
+  ● ready, ? waiting for you, $ running a shell command. Hover for the whole
+  title. Close tab removes only the tab; the conversation stays open. The page
+  remembers the tabs in this browser.
 - **Claude Code titles:** a conversation's title is the name you gave it
   (`/rename`, or a rename in claude.ai, which Claude Code copies to the box),
   then Claude's own title, then your first prompt. The app's automatic titles

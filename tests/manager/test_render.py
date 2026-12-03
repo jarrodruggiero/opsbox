@@ -349,7 +349,7 @@ def test_every_value_is_escaped() -> None:
     assert '" onmouseover' not in page
     assert page.count("&lt;script&gt;") >= 10
     # Stray quotes can't close an attribute either: the only tags are ours.
-    assert not re.search(r'<(?!/?(?:html|head|meta|title|link|body|header|a|svg|path|span|main|div|section|h1|h2|p|form|input|button|ul|li|code|label|dialog|ol|noscript|script|details|summary)\b)', page.split("<!doctype html>")[1])
+    assert not re.search(r'<(?!/?(?:html|head|meta|title|link|body|header|a|svg|path|span|main|div|section|h1|h2|p|form|input|button|ul|li|code|label|dialog|ol|noscript|script|details|summary|textarea)\b)', page.split("<!doctype html>")[1])
 
 
 def test_no_inline_script_or_style() -> None:

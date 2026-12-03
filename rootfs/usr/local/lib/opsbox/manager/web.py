@@ -872,7 +872,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "conversations": {
                 conversation_id: {"state": held["state"],
                                   "symbol": conversation_status(held["state"])[0],
-                                  "word": conversation_status(held["state"])[1]}
+                                  "word": conversation_status(held["state"])[1],
+                                  "activity": held.get("activity")}
                 for conversation_id, held in (self.manager.resumed.status() if self.manager.resumed and self.manager.enabled("claude") else {}).items()
             },
         }

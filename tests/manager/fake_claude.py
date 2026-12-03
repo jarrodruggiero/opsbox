@@ -198,7 +198,9 @@ def cmd_resume_remote_control(conversation: str, name: str | None) -> int:
 
     Prints which conversation it resumed and where, appends the same to
     FAKE_CLAUDE_LOG if set, and the name it was given (or null) as a JSON
-    line to FAKE_CLAUDE_NAMES if set, then sleeps until killed. If FAKE_RESUME_EXIT is
+    line to FAKE_CLAUDE_NAMES if set. With FAKE_SESSIONS_DIR, writes its
+    session file there, its status FAKE_SESSION_STATUS (default idle). Then
+    sleeps until killed. If FAKE_RESUME_EXIT is
     set, it exits with that status after FAKE_RESUME_AFTER seconds (default 0.2),
     as /exit from the app does with 0. FAKE_RESUME_TERM_EXIT makes SIGTERM
     exit with that status.
@@ -220,6 +222,12 @@ def cmd_resume_remote_control(conversation: str, name: str | None) -> int:
     if names:
         with open(names, "a") as f:
             f.write(json.dumps(name) + "\n")
+    # As Claude Code keeps one for each process: <pid>.json, with what it's doing.
+    sessions = os.environ.get("FAKE_SESSIONS_DIR")
+    if sessions:
+        with open(os.path.join(sessions, f"{os.getpid()}.json"), "w") as f:
+            json.dump({"pid": os.getpid(), "sessionId": conversation,
+                       "status": os.environ.get("FAKE_SESSION_STATUS", "idle")}, f)
     code = os.environ.get("FAKE_RESUME_EXIT")
     if code is not None:
         time.sleep(float(os.environ.get("FAKE_RESUME_AFTER", "0.2")))

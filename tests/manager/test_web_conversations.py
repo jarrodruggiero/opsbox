@@ -123,7 +123,10 @@ def test_status_says_which_are_held_and_how(box) -> None:
     assert json.loads(browser.get("/api/status").body)["conversations"] == {}
     browser.post("/conversations/open", {"csrf": browser.csrf(), "id": A})
     held = json.loads(browser.get("/api/status").body)["conversations"]
-    assert held == {A: {"state": "running", "symbol": "●", "word": "In the app"}}
+    assert held == {A: {"state": "running", "symbol": "●", "word": "In the app", "activity": None}}
+    # What the session is doing, for its tab in the console.
+    box.resumed.activities[A] = "working"
+    assert json.loads(browser.get("/api/status").body)["conversations"][A]["activity"] == "working"
 
 
 def test_a_held_conversation_s_console_streams(box) -> None:

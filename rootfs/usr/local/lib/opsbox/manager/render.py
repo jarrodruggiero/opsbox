@@ -264,12 +264,30 @@ def _console(ctx: dict) -> str:
         '<button type="button" class="secondary small" id="pair-dismiss">Dismiss</button></div>'
         if mode in ("codex", "both") else ""
     )
+    # A phone can't select a terminal's text or reach its paste menu, so these
+    # do it through a box of plain text. Paste is for the tabs that take typing.
+    tools = (
+        '<div class="termtools"><button type="button" class="secondary small" id="term-paste">Paste</button>'
+        '<button type="button" class="secondary small" id="term-copy">Copy</button></div>'
+    )
+    dialogs = (
+        '<dialog id="paste-dialog" aria-labelledby="paste-title">'
+        '<h2 id="paste-title"><label for="paste-text">Paste into the console</label></h2>'
+        '<textarea id="paste-text" rows="6" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>'
+        '<form method="dialog" class="formactions"><button class="secondary" value="cancel">Cancel</button>'
+        '<button class="primary" id="paste-ok" value="ok">Paste</button></form></dialog>'
+        '<dialog id="copy-dialog" aria-labelledby="copy-title">'
+        '<h2 id="copy-title"><label for="copy-text">Copy from the console</label></h2>'
+        '<textarea id="copy-text" rows="12" readonly spellcheck="false"></textarea>'
+        '<form method="dialog" class="formactions"><button class="secondary" value="close">Close</button>'
+        '<button type="button" class="primary" id="copy-all">Copy all</button></form></dialog>'
+    )
     return (
         '<section class="panel" id="console"><div class="panelhead"><div class="headgroup"><h2>Console</h2>'
         f'<div class="tabs" role="tablist" aria-label="Console">{"".join(tabs)}</div>'
         f'<p class="sub" id="rc-detail">{e(detail)}</p></div>{"".join(actions)}</div>'
         f'{question}{pairing}<div class="termframe">{"".join(panes)}'
-        '</div><noscript><p class="sub">The console needs JavaScript.</p></noscript></section>'
+        f'</div>{tools}<noscript><p class="sub">The console needs JavaScript.</p></noscript>{dialogs}</section>'
     )
 
 
@@ -384,7 +402,6 @@ def _conversations(ctx: dict) -> str:
             '<p class="sub">Open ones are in the Claude app, and reopen when the box restarts.</p>'
             + _conversation_lists(ctx["conversations"], _conversation_row, lambda r: r["held"] is not None, ctx,
                                   none_open="None open. Open a past one to carry on in the Claude app.")
-            + '<div class="termframe" id="conversation-frame" hidden></div>'
         )))
     if mode in ("codex", "both"):
         listed = ctx.get("codex_conversations")
