@@ -34,9 +34,14 @@
     dialog.showModal();
   }
 
+  // Dismissed with Escape or a phone's back gesture: nothing to carry out later.
+  if (dialog) { dialog.addEventListener("cancel", function () { waiting = null; }); }
+
   document.addEventListener("submit", function (event) {
     var form = event.target;
     if (form.getAttribute("method") === "dialog") {
+      // Only this popup's buttons answer it: Paste's has an OK of its own.
+      if (form.closest("dialog") !== dialog) { return; }
       // The popup's own buttons say which, and it closes itself. Not its close
       // event: Chrome fires that in an animation frame, which may never come.
       var asked = waiting;
@@ -456,15 +461,17 @@
     // A tap brings up a phone's keyboard. The focus has to come from inside the
     // touch itself, since a phone opens one only for focus a person gave, and
     // xterm keeps touches for its own scrolling, so the click a tap usually
-    // becomes may never come. A swipe scrolls, and leaves the keyboard down.
+    // becomes may never come. A swipe or a long press leaves the keyboard down,
+    // and so does any touch on a terminal that takes no typing.
     var touched = null;
     pane.addEventListener("touchstart", function (event) {
       var touch = event.touches[0];
-      touched = event.touches.length === 1 ? { x: touch.clientX, y: touch.clientY } : null;
+      touched = event.touches.length === 1 && routes.input ? { x: touch.clientX, y: touch.clientY, at: Date.now() } : null;
     }, { passive: true });
     pane.addEventListener("touchend", function (event) {
       var touch = event.changedTouches[0];
-      if (touched && touch && Math.abs(touch.clientX - touched.x) < 10 && Math.abs(touch.clientY - touched.y) < 10) {
+      if (touched && touch && Date.now() - touched.at < 500 &&
+          Math.abs(touch.clientX - touched.x) < 10 && Math.abs(touch.clientY - touched.y) < 10) {
         term.focus();
       }
       touched = null;
@@ -566,22 +573,29 @@
   var shellOpening = false;
   // Held conversations' states from the last status, by id, and each tab's title.
   var heldStatus = {};
+  // What each of Codex's loaded conversations is doing, by id, and each Codex
+  // tab's console: being opened, or ended.
+  var codexStatus = {};
+  var codexConsoles = {};
   var titles = {};
   var strip = document.querySelector('#console [role="tablist"]');
   var frame = document.querySelector("#console .termframe");
   var panelhead = document.querySelector("#console .panelhead");
   var pasteButton = document.getElementById("term-paste");
-  // A held conversation's tab is named this and its id. Set here, with the
+  // A conversation's tab is named one of these and its id. Set here, with the
   // console's state: the tabs open before a reload come back before the code
   // for them further down has run.
   var CONVERSATION = "conversation:";
-  // What Claude Code says the session is doing, coloured as in its own list of
-  // sessions. Shapes as well as colours: never colour alone.
+  var CODEX_CONVERSATION = "codex-conversation:";
+  // What the conversation is doing, coloured as in Claude Code's own list of
+  // sessions; Codex's states use the same words. Shapes as well as colours:
+  // never colour alone.
   var ACTIVITY = {
     working: ["◐", "Working…"],
     ready: ["●", "Ready"],
     waiting: ["?", "Waiting for you"],
-    shell: ["$", "Running a shell command"]
+    shell: ["$", "Running a shell command"],
+    error: ["!", "Stopped by an error"]
   };
 
   function clearPairing() {
@@ -628,7 +642,9 @@
   function reconnect(status) {
     var current = terminals[active];
     if (!current || current.connected() || document.hidden) { return; }
-    if (active !== "shell") {
+    if (codexConversationOf(active)) {
+      if (!codexConsoles[active].ended) { openCodexConsole(active); }
+    } else if (active !== "shell") {
       current.connect();
     } else if (!shellEnded && !shellOpening) {
       if (status.shell.open) { current.connect(); } else { shellGone(); }
@@ -646,6 +662,24 @@
         fields: { id: id }
       // Ended, in the app or on another page: its tab has nothing more to show.
       }, { onEnd: function () { removeConversationTab(name); } });
+    } else if (codexConversationOf(name)) {
+      var codexId = codexConversationOf(name);
+      codexConsoles[name] = { opening: false, ended: false };
+      terminals[name] = makeTerminal(panes[name], {
+        stream: "/codex/conversations/console?id=" + encodeURIComponent(codexId),
+        input: "/codex/conversations/input",
+        resize: "/codex/conversations/resize",
+        fields: { id: codexId }
+      }, {
+        onEnd: function () { codexConsoleEnded(name); },
+        onType: function (data) {
+          var state = codexConsoles[name];
+          if (state.opening) { return true; }
+          if (!state.ended) { return false; }
+          if (data === "\r") { terminals[name].term.reset(); openCodexConsole(name); }
+          return true;
+        }
+      });
     } else if (name === "rc") {
       terminals.rc = makeTerminal(panes.rc, { stream: "/console", input: "/console/input", resize: "/console/resize" }, {});
     } else if (name === "codex") {
@@ -664,7 +698,8 @@
     return terminals[name];
   }
 
-  function show(name) {
+  // Focus goes to the terminal shown, unless *focus* is false.
+  function show(name, focus) {
     active = name;
     names.forEach(function (other) {
       panes[other].hidden = other !== name;
@@ -679,6 +714,8 @@
     current.fit();
     if (name === "shell" && (isNew || !current.connected()) && !shellEnded) {
       openShell();
+    } else if (codexConversationOf(name)) {
+      if (!current.connected() && !codexConsoles[name].ended) { openCodexConsole(name); }
     } else if (name !== "shell") {
       current.connect();
     }
@@ -687,7 +724,7 @@
     reveal(tabs[name]);
     // Codex's console only shows: nothing to paste into.
     if (pasteButton) { pasteButton.hidden = name === "codex"; }
-    current.term.focus();
+    if (focus !== false) { current.term.focus(); }
   }
 
   // The chosen tab brought into the strip's view. Sideways only: scrollIntoView
@@ -719,12 +756,11 @@
     restoreConversationTabs();
     // What each conversation is doing, now rather than at the next poll. Once
     // this script has finished: the poll's own state is set up further down.
-    if (names.some(conversationOf)) { setTimeout(refresh, 0); }
+    if (names.some(isConversationTab)) { setTimeout(refresh, 0); }
     document.addEventListener("click", function (event) {
-      var button = event.target.closest("[data-console]");
+      var button = event.target.closest("[data-console], [data-codex-console]");
       if (!button) { return; }
-      var id = button.dataset.console;
-      var name = addConversationTab(id, heldConversations()[id] || "Untitled");
+      var name = addConversationTab(tabFor(button), openConversations()[tabFor(button)] || "Untitled");
       // Scrolled first: focus then leaves the prompt where the browser puts
       // it, clear of a phone's keyboard.
       document.getElementById("console").scrollIntoView({ block: "start" });
@@ -779,34 +815,49 @@
 
   function has(map, key) { return Object.prototype.hasOwnProperty.call(map, key); }
 
-  function conversationOf(name) {
-    return typeof name === "string" && name.indexOf(CONVERSATION) === 0 ? name.slice(CONVERSATION.length) : null;
+  function idAfter(prefix, name) {
+    return typeof name === "string" && name.indexOf(prefix) === 0 && name.length > prefix.length ? name.slice(prefix.length) : null;
   }
 
-  // The conversations held open, by id, with the titles their rows show.
-  function heldConversations() {
-    var held = {};
-    document.querySelectorAll("li[data-conversation] [data-console]").forEach(function (button) {
+  // A Claude Code conversation's id, from its tab's name; null for any other tab.
+  function conversationOf(name) { return idAfter(CONVERSATION, name); }
+
+  // The same for one of Codex's.
+  function codexConversationOf(name) { return idAfter(CODEX_CONVERSATION, name); }
+
+  function isConversationTab(name) { return Boolean(conversationOf(name) || codexConversationOf(name)); }
+
+  // The tab a row's Console button opens.
+  function tabFor(button) {
+    return "console" in button.dataset ? CONVERSATION + button.dataset.console : CODEX_CONVERSATION + button.dataset.codexConsole;
+  }
+
+  // The conversations a tab can be opened for, by tab name, with the titles
+  // their rows show: Claude Code's held open, and Codex's listed.
+  function openConversations() {
+    var open = {};
+    document.querySelectorAll("li[data-conversation] [data-console], li[data-codex-conversation] [data-codex-console]").forEach(function (button) {
       var title = button.closest("li").querySelector(".rowname");
-      held[button.dataset.console] = title ? title.textContent.trim() : "Untitled";
+      open[tabFor(button)] = title ? title.textContent.trim() : "Untitled";
     });
-    return held;
+    return open;
   }
 
   function rememberConversationTabs() {
-    remember("opsbox-console-conversations", JSON.stringify(names.map(conversationOf).filter(Boolean)));
+    remember("opsbox-console-conversations", JSON.stringify(names.filter(isConversationTab)));
   }
 
-  function addConversationTab(id, title) {
-    var name = CONVERSATION + id;
+  function addConversationTab(name, title) {
     if (has(tabs, name)) { return name; }
+    // A tab's name with the colon made a hyphen: "conversation-<id>".
+    var key = name.replace(":", "-");
     var tab = document.createElement("button");
     tab.type = "button";
     tab.className = "tab conversation-tab";
-    tab.id = "tab-conversation-" + id;
+    tab.id = "tab-" + key;
     tab.setAttribute("role", "tab");
     tab.setAttribute("aria-selected", "false");
-    tab.setAttribute("aria-controls", "pane-conversation-" + id);
+    tab.setAttribute("aria-controls", "pane-" + key);
     var icon = document.createElement("span");
     icon.className = "activity";
     icon.setAttribute("aria-hidden", "true");
@@ -817,12 +868,14 @@
     strip.appendChild(tab);
     var pane = document.createElement("div");
     pane.className = "terminal";
-    pane.id = "pane-conversation-" + id;
+    pane.id = "pane-" + key;
     pane.setAttribute("role", "tabpanel");
     pane.setAttribute("aria-labelledby", tab.id);
     pane.hidden = true;
     frame.appendChild(pane);
-    // Closing the tab leaves the conversation open: Close in its row ends it.
+    // Closing the tab leaves the conversation open: Close in a Claude Code
+    // conversation's row ends it. Codex's console is this browser's own, so
+    // it closes with its tab; Codex keeps the conversation.
     var bar = document.createElement("div");
     bar.className = "actions";
     bar.hidden = true;
@@ -830,7 +883,11 @@
     close.type = "button";
     close.className = "secondary";
     close.textContent = "Close tab";
-    close.addEventListener("click", function () { removeConversationTab(name); });
+    close.addEventListener("click", function () {
+      var codexId = codexConversationOf(name);
+      if (codexId) { post("/codex/conversations/console/close", { id: codexId }).catch(function () {}); }
+      removeConversationTab(name);
+    });
     bar.appendChild(close);
     panelhead.appendChild(bar);
     tabs[name] = tab;
@@ -846,6 +903,10 @@
 
   function removeConversationTab(name) {
     if (!has(tabs, name)) { return; }
+    // Focus follows only from the tab itself: a conversation ended in the app
+    // mustn't take what's being typed elsewhere on the page.
+    var focused = document.activeElement;
+    var hadFocus = [tabs, panes, actions].some(function (map) { return map[name].contains(focused); });
     if (terminals[name]) {
       terminals[name].disconnect();
       terminals[name].term.dispose();
@@ -856,14 +917,16 @@
       delete map[name];
     });
     delete titles[name];
+    delete codexConsoles[name];
     names.splice(names.indexOf(name), 1);
     rememberConversationTabs();
-    if (active === name) { show(names[0]); }
+    if (active === name) { show(names[0], hadFocus); }
   }
 
   function showActivity(name) {
     var id = conversationOf(name);
-    var held = has(heldStatus, id) ? heldStatus[id] : null;
+    var codexId = codexConversationOf(name);
+    var held = id && has(heldStatus, id) ? heldStatus[id] : codexId && has(codexStatus, codexId) ? codexStatus[codexId] : null;
     var known = held && typeof held.activity === "string" && has(ACTIVITY, held.activity) ? held.activity : null;
     var icon = tabs[name].querySelector(".activity");
     icon.hidden = !known;
@@ -874,18 +937,54 @@
     tabs[name].setAttribute("aria-label", titles[name] + (known ? ", " + ACTIVITY[known][1] : ""));
   }
 
-  // The tabs open before the reload, for conversations still held open, and
-  // the one that was in view.
+  // The tabs open before the reload, for conversations still on the page, and
+  // the one that was in view if it was one of them. Not Shell: showing it
+  // would open a shell.
   function restoreConversationTabs() {
-    var held = heldConversations();
+    var open = openConversations();
     var saved;
     try { saved = JSON.parse(remembered("opsbox-console-conversations") || "[]"); } catch (err) { saved = []; }
-    (Array.isArray(saved) ? saved : []).forEach(function (id) {
-      if (typeof id === "string" && has(held, id)) { addConversationTab(id, held[id]); }
+    (Array.isArray(saved) ? saved : []).forEach(function (name) {
+      if (typeof name === "string" && has(open, name)) { addConversationTab(name, open[name]); }
     });
     rememberConversationTabs();
     var last = remembered("opsbox-console-tab");
-    if (conversationOf(last) && has(tabs, last)) { active = last; }
+    if (isConversationTab(last) && has(tabs, last)) { active = last; }
+  }
+
+  // Codex's console for a conversation: this browser's own, started if it has
+  // none or its last one ended, then streamed.
+  function openCodexConsole(name) {
+    var state = codexConsoles[name];
+    var current = terminals[name];
+    if (state.opening) { return; }
+    state.ended = false;
+    state.opening = true;
+    current.fit();
+    post("/codex/conversations/console/open", {
+      id: codexConversationOf(name), cols: current.term.cols, rows: current.term.rows
+    }).then(function (response) {
+      state.opening = false;
+      // Its tab was closed meanwhile.
+      if (terminals[name] !== current) { return; }
+      if (response.ok) {
+        if (active === name && !document.hidden) { current.connect(); }
+      } else {
+        codexConsoleEnded(name);
+        response.json().then(function (reply) { notice(reply.error, true); }).catch(function () {});
+      }
+    }).catch(function () {
+      state.opening = false;
+      if (terminals[name] !== current) { return; }
+      codexConsoleEnded(name);
+      notice("Couldn't reach Codex.", true);
+    });
+  }
+
+  // Not tried again by itself: whatever stopped it would likely stop the next one.
+  function codexConsoleEnded(name) {
+    codexConsoles[name].ended = true;
+    terminals[name].term.write("\r\n\x1b[2mThis console has ended. Press Enter to open it again.\x1b[0m\r\n");
   }
 
   /* ── copy and paste, for a phone ───────────────────────────────────────── */
@@ -896,6 +995,7 @@
   var pasteDialog = document.getElementById("paste-dialog");
   var copyDialog = document.getElementById("copy-dialog");
   if (pasteDialog && copyDialog && window.Terminal) {
+    document.querySelector("#console .termtools").hidden = false;
     var pasteArea = document.getElementById("paste-text");
     var pastingInto = null;
     pasteButton.addEventListener("click", function () {
@@ -1042,8 +1142,9 @@
     var detail = document.getElementById("rc-detail");
     var id = conversationOf(active);
     var state = id ? (has(heldStatus, id) ? heldStatus[id] : null) : remoteStatus[active];
-    // A conversation's tab shows that conversation's state, once there is one.
-    badge.hidden = active === "shell" || (id !== null && !state);
+    // A Claude Code conversation's tab shows that conversation's state, once
+    // there is one. A Codex one's has only its tab's mark.
+    badge.hidden = active === "shell" || codexConversationOf(active) !== null || (id !== null && !state);
     detail.hidden = active !== "rc";
     if (state) {
       badge.className = "status state-" + state.state;
@@ -1065,10 +1166,9 @@
   function apply(status) {
     var rc = status.rc;
     remoteStatus = { rc: rc, codex: status.codex };
-    if (status.conversations) {
-      heldStatus = status.conversations;
-      names.forEach(function (name) { if (conversationOf(name)) { showActivity(name); } });
-    }
+    if (status.conversations) { heldStatus = status.conversations; }
+    if (status.codexConversations) { codexStatus = status.codexConversations; }
+    names.forEach(function (name) { if (isConversationTab(name)) { showActivity(name); } });
     var questionText = document.getElementById("rc-question-text");
     if (questionText) { questionText.textContent = rc.question || ""; }
     // What a click answers: the question on the screen, not whichever comes next.

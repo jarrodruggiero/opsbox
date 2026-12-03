@@ -97,6 +97,14 @@ remembers that, and the tab, in this browser.
 - **Codex:** lists Codex's conversations while Codex Remote Control is running,
   from its daemon. Open ones are those the daemon has loaded. Archive moves a
   conversation to Codex's archive, where it's kept.
+- **Codex consoles:** Console on any Codex conversation adds a tab running
+  Codex's own terminal, attached to the Remote Control daemon
+  (`codex resume <id> --remote unix://`). It's the same conversation the
+  ChatGPT app shows, and opening one at rest loads it there. Each browser
+  gets its own. Close tab ends it, and Codex keeps the conversation. One
+  that has ended, by `/exit` or after an hour unviewed, opens again with
+  Enter. The tab's mark shows ◐ working, ● ready, ? waiting for you, or
+  ! stopped by an error.
 
 **After a long outage.** Restarted within four hours, Remote Control reconnects
 its own sessions. After that it starts afresh, and they drop out of the app. So

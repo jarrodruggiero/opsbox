@@ -444,7 +444,7 @@ CODEX_B = "01a23725-8241-7223-a1c4-0eddf6b61852"
 
 
 def test_both_providers_get_a_tab_each() -> None:
-    """Claude's tab first and shown; Codex's tab and pane, its open ones with a state, every one with Archive."""
+    """Claude's tab first and shown; Codex's tab and pane, its open ones with a state, every one with Console and Archive."""
     page = render.page(ctx(mode="both", codex_rc={"state": "running"}, codex_signed_in=True, codex_conversations={
         "rows": [{"id": CODEX_A, "title": "Fix the alert", "folder": "~/workspace", "last_active": 1762400000, "state": "active"},
                  {"id": CODEX_B, "title": "", "folder": "", "last_active": 1762300000, "state": "notLoaded"}],
@@ -462,6 +462,9 @@ def test_both_providers_get_a_tab_each() -> None:
     assert f'data-codex-conversation="{CODEX_B}"' in past and "Untitled" in past and 'class="status' not in past
     for part in (opened, past):
         assert 'action="/codex/conversations/archive"' in part and "Codex keeps it in its archive" in part
+    # A Console on every one: opening one at rest loads it in Codex Remote Control.
+    assert f'<button type="button" class="secondary small" data-codex-console="{CODEX_A}">Console</button>' in opened
+    assert f'<button type="button" class="secondary small" data-codex-console="{CODEX_B}">Console</button>' in past
     # The console tab's script must not take these for its own tabs.
     assert "data-tab=" not in section
 
@@ -493,4 +496,4 @@ def test_codex_conversations_say_when_they_cannot_be_listed() -> None:
     page = render.page(ctx(mode="codex", codex_rc={"state": "stopped"}, codex_signed_in=True, codex_conversations=None))
     section = page[page.index('id="conversations"'):page.index('id="files"')]
     assert "while Codex Remote Control is running" in section
-    assert 'role="tablist"' not in section and 'id="conversation-frame"' not in section
+    assert 'role="tablist"' not in section and "data-codex-console" not in section

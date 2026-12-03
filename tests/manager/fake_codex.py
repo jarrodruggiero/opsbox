@@ -27,6 +27,16 @@ if args and args[0] != "app-server" or args == ["app-server", "daemon", "disable
         print(json.dumps({"status": "stopped"}))
     elif args[:2] == ["app-server", "daemon"]:
         print("Disabled.")
+    elif args[:1] == ["resume"]:
+        # Codex's terminal UI for a conversation: how it was started, as one
+        # line of JSON, then each line typed, until its terminal hangs up.
+        print(json.dumps({"argv": args, "cwd": os.getcwd(), "home": os.environ.get("CODEX_HOME"),
+                          "page": os.environ.get("FROM_THE_PAGE"), "openai": os.environ.get("OPENAI_API_KEY"),
+                          "term": os.environ.get("TERM")}), flush=True)
+        if os.environ.get("FAKE_CODEX_RESUME_EXIT"):
+            sys.exit(0)
+        for typed in sys.stdin:
+            print("typed: " + typed.strip(), flush=True)
     else:
         sys.exit(2)
     sys.exit(0)

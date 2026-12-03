@@ -232,7 +232,7 @@ def test_the_page_fits_and_lines_up(state: str, width: str) -> None:
 
 def with_conversation_tabs(html: str, count: int) -> str:
     """*html* with *count* conversations' tabs in the console, as the page's script adds them."""
-    script = ('<script>var strip = document.querySelector('#console [role="tablist"]');'
+    script = ('<script>var strip = document.querySelector("#console [role=tablist]");'
               f'for (var i = 0; i < {count}; i++) {{'
               'var tab = document.createElement("button"); tab.type = "button"; tab.className = "tab conversation-tab";'
               'tab.setAttribute("role", "tab"); var icon = document.createElement("span");'
@@ -241,6 +241,17 @@ def with_conversation_tabs(html: str, count: int) -> str:
               'label.textContent = "Why the nightly backup job of the photo library fails, number " + i;'
               'tab.append(icon, label); strip.appendChild(tab); }</script>')
     return html.replace("</main>", "</main>" + script, 1)
+
+
+def test_the_tabs_added_for_the_layout_test_are_there() -> None:
+    """Or the test below measures a page without them, and passes for nothing."""
+    with tempfile.TemporaryDirectory() as tmp:
+        page = Path(tmp) / "page.html"
+        page.write_text(with_conversation_tabs(standalone(context()), 8), encoding="utf-8")
+        dom = subprocess.run([CHROME, "--headless", "--disable-gpu", "--dump-dom", "--no-sandbox",
+                              "--virtual-time-budget=2000", page.as_uri()],
+                             capture_output=True, text=True, timeout=90).stdout
+    assert dom.count('class="tab conversation-tab"') == 8
 
 
 @pytest.mark.parametrize("width", sorted(WIDTHS))
@@ -318,7 +329,14 @@ def in_a_real_browser(ctx: dict, *, drive: str = "", after_upload: dict | None =
                         "activity": row["held"].get("activity")}
             for row in ctx.get("conversations", {}).get("rows", []) if row["held"]
         },
+        "codexConversations": {
+            row["id"]: {"activity": row["activity"]}
+            for row in (ctx.get("codex_conversations") or {}).get("rows", []) if row.get("activity")
+        },
     }
+    # A conversation whose console the server ends: Claude Code's each time, Codex's the first time.
+    ending = {row["id"] for row in ctx.get("conversations", {}).get("rows", []) if (row["held"] or {}).get("ends")}
+    ending |= {row["id"] for row in (ctx.get("codex_conversations") or {}).get("rows", []) if row.get("ends")}
     seen: list[tuple[str, str, dict[str, str]]] = []
     fetched: set[str] = set()
 
@@ -341,8 +359,12 @@ def in_a_real_browser(ctx: dict, *, drive: str = "", after_upload: dict | None =
             elif self.path.startswith("/static/") and name in files:
                 kinds = {".css": "text/css", ".svg": "image/svg+xml"}
                 self.reply(200, files[name], kinds.get(Path(name).suffix, "text/javascript"))
-            elif self.path.startswith("/conversations/console?"):
-                self.reply(200, reset, "text/event-stream")
+            elif self.path.startswith(("/conversations/console?", "/codex/conversations/console?")):
+                conversation = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)["id"][0]
+                ends = conversation in ending
+                if self.path.startswith("/codex/"):
+                    ending.discard(conversation)
+                self.reply(200, reset + (b"event: end\ndata: \n\n" if ends else b""), "text/event-stream")
             elif self.path in streams:
                 streams[self.path] += 1
                 if self.path == "/console" and streams[self.path] == 2:
@@ -530,22 +552,66 @@ def test_the_conversations_box_and_conversation_tabs() -> None:
                                      "icons": [None, "\u25d0"],
                                      "panes": [f"pane-conversation-{second['id']}"],
                                      # Only conversations still open come back.
-                                     "remembered": [first["id"], second["id"]]}
+                                     "remembered": [f"conversation:{first['id']}", f"conversation:{second['id']}"]}
     assert report["unfolded"] is True
+    assert report["confirmAsked"] is True and report["confirmDismissed"] is True
 
     # Copy shows the terminal's text; Paste sends to that conversation, as a paste.
     assert report["copy"]["open"] is True and "hello from the console" in report["copy"]["text"]
     assert report["pasteOpen"] is True and report["pasteClosed"] is True
     sent = [fields for method, path, fields in requests if method == "POST" and path == "/conversations/input"]
-    assert {"id": second["id"], "data": "echo one\recho two", "csrf": "c" * 43} in sent or any(
-        fields.get("id") == second["id"] and "echo one\recho two" in fields.get("data", "") for fields in sent)
+    assert any(fields.get("id") == second["id"] and "echo one\recho two" in fields.get("data", "") for fields in sent)
+    # The Close dismissed before it stayed dismissed.
+    assert not [path for method, path, _ in requests if method == "POST" and path == "/conversations/close"]
 
     # Close tab: gone, forgotten, and the console back on its first tab.
     assert report["afterClose"] == {"tabs": [first["title"]], "rcSelected": "true", "panes": ["pane-rc"],
-                                    "remembered": [first["id"]]}
-    assert report["tapped"] == "pane-rc" and report["swiped"] is None
-    assert report["pasteOnCodex"] is False
+                                    "remembered": [f"conversation:{first['id']}"]}
+    assert report["tapped"] == "pane-rc" and report["swiped"] is None and report["longPressed"] is None
+    assert report["pasteOnCodex"] is False and report["tappedCodex"] is None
+    assert report["toolsShown"] is True
     assert [path for method, path, _ in requests if method == "GET" and path == "/"] == ["/", "/"]
+
+
+def test_codex_conversation_tabs() -> None:
+    """Console on a Codex conversation: a tab of its own, opened on the box for this browser and typed into,
+    marked with what Codex says it's doing. Ended, Enter opens it again; Close tab closes it on the box too.
+    And a conversation that ends elsewhere leaves focus where it was."""
+    ctx = copy.deepcopy(STATES["both-providers"])
+    first, second = ctx["codex_conversations"]["rows"][:2]
+    first.update(activity="working", ends=True)
+    second["activity"] = "error"
+    claude = ctx["conversations"]["rows"][0]
+    claude["held"]["ends"] = True
+    report, requests, _ = in_a_real_browser(ctx, drive="codex-tabs")
+    assert report["violations"] == []
+
+    assert report["opened"]["tabs"] == [{
+        "id": f"tab-codex-conversation-{first['id']}", "label": first["title"],
+        "tooltip": f"{first['title']} \u2014 Working\u2026", "selected": "true",
+        "icon": "\u25d0", "iconClass": "activity activity-working"}]
+    # Typed into, so Paste is there; no badge, as the tab's mark says it all.
+    assert report["opened"]["pasteShown"] is True and report["opened"]["statusHidden"] is True
+    assert report["opened"]["actions"] == ["Close tab"]
+    posted = [(path, fields) for method, path, fields in requests if method == "POST" and path.startswith("/codex/conversations/")]
+    opens = [fields for path, fields in posted if path == "/codex/conversations/console/open"]
+    # Opened, and opened again by Enter once the server had ended it; the key typed while ended went nowhere.
+    assert [fields["id"] for fields in opens[:2]] == [first["id"], first["id"]]
+    assert all(int(fields["cols"]) > 0 and int(fields["rows"]) > 0 for fields in opens)
+    typed = [fields["data"] for path, fields in posted if path == "/codex/conversations/input" and fields["id"] == first["id"]]
+    assert typed == ["w"]
+    assert [path for method, path, _ in requests if method == "GET" and path.startswith("/codex/conversations/console?")][:2] == [
+        f"/codex/conversations/console?id={first['id']}"] * 2
+
+    # The second: stopped by an error, and its mark says so.
+    assert report["second"][1]["iconClass"] == "activity activity-error" and report["second"][1]["icon"] == "!"
+    assert report["second"][1]["tooltip"] == f"{second['title']} \u2014 Stopped by an error"
+    # Close tab ends its console on the box, and focus goes back to a terminal.
+    assert [fields["id"] for path, fields in posted if path == "/codex/conversations/console/close"] == [second["id"]]
+    assert report["afterClose"] == {"tabs": [first["title"]], "focused": "pane-rc",
+                                    "remembered": [f"codex-conversation:{first['id']}"]}
+    # A Claude Code conversation ended in the app: its tab goes, and focus stays in the field being typed in.
+    assert report["endedElsewhere"] == {"tabs": [first["title"]], "focused": "file-path"}
 
 
 def upload_page() -> dict:

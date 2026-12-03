@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import threading
 import time
 
 import pytest
@@ -348,6 +349,19 @@ def test_activity_of_a_missing_or_damaged_file_is_not_told(tmp_path, content):
     if content is not None:
         (tmp_path / "42.json").write_text(content)
     assert activity(tmp_path, 42) is None
+
+
+def test_activity_never_waits_on_a_pipe_or_follows_a_link(tmp_path):
+    """Something else at the file's name says nothing, and can't hang the page that asks."""
+    os.mkfifo(tmp_path / "42.json")
+    answer = []
+    reader = threading.Thread(target=lambda: answer.append(activity(tmp_path, 42)), daemon=True)
+    reader.start()
+    reader.join(timeout=5)
+    assert answer == [None]
+    (tmp_path / "real.json").write_text('{"status": "busy"}')
+    (tmp_path / "43.json").symlink_to(tmp_path / "real.json")
+    assert activity(tmp_path, 43) is None
 
 
 def test_activity_reads_no_huge_file(tmp_path):

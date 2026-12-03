@@ -17,6 +17,8 @@ of its own, never through a shell.
 from __future__ import annotations
 
 import json
+import os
+import stat
 import threading
 import unicodedata
 from pathlib import Path
@@ -41,7 +43,12 @@ def activity(sessions: Path, pid: int | None) -> str | None:
     if pid is None:
         return None
     try:
-        with open(sessions / f"{pid}.json", "rb") as file:
+        # Never through a link, and never waiting: a pipe or a device at that
+        # name would otherwise hang every page load and status poll.
+        fd = os.open(sessions / f"{pid}.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as file:
+            if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                return None
             raw = file.read(MAX_SESSION_FILE + 1)
         if len(raw) > MAX_SESSION_FILE:
             return None
