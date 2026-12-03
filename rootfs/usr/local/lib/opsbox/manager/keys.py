@@ -43,13 +43,41 @@ ENV_REFUSED: dict[str, str] = {
     "CODEX_ACCESS_TOKEN": "Codex Remote Control uses a ChatGPT sign-in.",
     "HOME": "Everything on the box, its sign-in included, lives under it.",
 }
+# Settings the page and the provisioning API refuse, because each can make a
+# tool run something, trust someone or send something elsewhere. The box's
+# owner sets these in the container's environment or config.yaml instead,
+# which the API can't write. A list like this can't be complete, which is why
+# the docs treat the API's token as an administrator's.
 ENV_EXECUTION_NAMES = {
     "PATH", "BASH_ENV", "ENV", "NODE_OPTIONS", "NODE_EXTRA_CA_CERTS", "PROMPT_COMMAND",
     "PYTHONPATH", "PYTHONHOME", "DOCKER_CONFIG", "KUBECONFIG", "KUBECTL_EXTERNAL_DIFF",
     "BASHOPTS", "SHELLOPTS", "EDITOR", "VISUAL", "PAGER", "LESSOPEN",
     "TF_CLI_CONFIG_FILE", "TF_REATTACH_PROVIDERS", "TF_PLUGIN_CACHE_DIR", "TF_DATA_DIR",
+    # Claude Code: a shell, a prefix for every command, a file sourced before each one, a wrapper.
+    "SHELL", "CLAUDE_CODE_SHELL", "CLAUDE_CODE_SHELL_PREFIX", "CLAUDE_ENV_FILE", "CLAUDE_CODE_PROCESS_WRAPPER",
+    # Programs other tools start: editors, pagers, browsers, password prompts.
+    "KUBE_EDITOR", "GH_EDITOR", "GH_PAGER", "GH_BROWSER", "BROWSER", "MANPAGER", "LESSCLOSE",
+    "SSH_ASKPASS", "SUDO_ASKPASS",
+    # Code an interpreter loads first.
+    "PERL5OPT", "PERL5LIB", "PERLLIB", "PERL5DB", "RUBYOPT", "RUBYLIB",
+    "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS",
+    # Bash's prompts expand $(...) as they're shown; readline's and less's key files.
+    "PS0", "PS1", "PS2", "PS3", "PS4", "INPUTRC", "LESSKEYIN",
+    # Make reads options, and makefiles, from these before any Makefile.
+    "MAKEFLAGS", "GNUMAKEFLAGS", "MFLAGS", "MAKEFILES",
+    # Files of settings that can name a program to run, or code to load.
+    "TERRAFORM_CONFIG", "PSQLRC", "PYTHONSTARTUP", "NODE_REPL_EXTERNAL_MODULE",
+    "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE",
+    # Where Codex sends its sign-in, and certificates by other names than SSL_CERT_*.
+    "OPENAI_BASE_URL", "OPENAI_API_BASE",
+    "NODE_TLS_REJECT_UNAUTHORIZED", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE",
+    # Claude Code's telemetry, which with OTEL_* would send prompts elsewhere.
+    "CLAUDE_CODE_ENABLE_TELEMETRY",
 }
-ENV_EXECUTION_PREFIXES = ("LD_", "DYLD_", "SSL_CERT_", "ANTHROPIC_", "GIT_", "OPSBOX_", "TF_CLI_ARGS")
+ENV_EXECUTION_PREFIXES = ("LD_", "DYLD_", "SSL_CERT_", "ANTHROPIC_", "GIT_", "OPSBOX_", "TF_CLI_ARGS", "NPM_CONFIG_",
+                          "CODEX_", "OTEL_")
+# Under a refused prefix, but only a name: who commits, not what runs.
+ENV_ALLOWED = {"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"}
 
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
 MAX_ENV_VALUE = 4096
@@ -74,8 +102,10 @@ def env_refusal(name: str) -> str | None:
     if name in ENV_REFUSED:
         return ENV_REFUSED[name]
     upper = name.upper()
+    if upper in ENV_ALLOWED:
+        return None
     if upper in ENV_EXECUTION_NAMES or upper.startswith(ENV_EXECUTION_PREFIXES) or upper.endswith("_PROXY"):
-        return "Set it in the container environment if the box needs it."
+        return "Set it in the container's environment or config.yaml if the box needs it."
     return None
 
 
@@ -235,7 +265,11 @@ def env_rows() -> list[dict]:
     rows = []
     for name in sorted(env):
         hidden = listed is None or name in listed or _looks_secret(name, env[name])
-        rows.append({"name": name, "hidden": hidden, "value": None if hidden else env[name]})
+        row = {"name": name, "hidden": hidden, "value": None if hidden else env[name]}
+        # Saved before it was refused: listed, so it can be removed, but never applied.
+        if reason := env_refusal(name):
+            row["refused"] = reason
+        rows.append(row)
     return rows
 
 

@@ -37,15 +37,18 @@ open the manager page at `http://<the box's address>:8080/`:
    the choice in `~/.config/opsbox/config.yaml`.
 2. **Sign in to the selected services.** For Claude Code, open the Claude link
    and paste the code Claude shows back into opsbox. Remote Control requires
-   a Claude account and an eligible plan. For Codex, enable device-code sign-in
-   in your ChatGPT account or workspace, open the OpenAI link, and enter the code
-   from opsbox there. Return to opsbox and finish sign-in. With both providers,
-   complete both sign-ins to open the manager.
+   a Claude account and an eligible plan. Before your first Codex sign-in, go to
+   **Settings → Security** in ChatGPT and enable device code sign-in. The setting
+   may list Codex, Excel, PowerPoint, and Word together. A managed workspace may
+   require its admin to enable device code sign-in. In opsbox, open the OpenAI
+   link, enter the device code there, then return and choose **Finish signing
+   in**. With both providers, complete both sign-ins to open the manager.
 3. **Connect your clients.** Claude Code asks you to trust `~/workspace` and
-   enable Remote Control. Answer in the **Claude Code Remote Control** console.
+   enable Remote Control. Answer in the **Claude Code** console.
    The box then appears in the Claude app and at claude.ai/code. For Codex,
-   use **Pair device** in the **Codex Remote Control** console, then enter the
-   code in ChatGPT's manual pairing screen if your app offers it. Headless
+   use **Pair device** in the **Codex** console, then enter the
+   code in ChatGPT's manual pairing screen if your app offers it. **Dismiss**
+   clears the code from the page. Headless
    mobile pairing via the Codex CLI is experimental.
 
 Codex's Linux sandbox needs a container host and Docker security profile that
@@ -63,14 +66,29 @@ Start, Stop, and Restart controls affect its own service. **Shell** opens Bash a
 `opsbox` in `~/workspace`. Its Restart button replaces only this browser's shell
 with a fresh one. Shells survive a page reload and close after 12 hours
 unviewed with nothing running. Shell output stays out of `docker logs`.
-The manager retries remote connections after failures.
+The Claude Code tab streams the CLI's terminal, including its session display.
+The Codex tab shows the daemon's connection and retry messages. The manager
+retries remote connections after failures.
 
-**Conversations** lists the box's past conversations, newest first. Open puts
-one back in the Claude app with its history: the manager runs
-`claude --resume <id> --remote-control` for it, with a console of its own for
-anything it asks at start. It stays open, through restarts too, until you close
-it on the page or `/exit` it in the app. A conversation already running, under
-Remote Control or in a shell, isn't opened twice.
+**Manage active conversations** has a tab for each provider. Each tab lists
+the open conversations first. The rest are under **Show past conversations**,
+newest first. The arrow by the heading folds the box away, and the page
+remembers that, and the tab, in this browser.
+
+- **Claude Code:** Open puts a conversation back in the Claude app with its
+  history. The manager runs `claude --resume <id> --remote-control` for it, with
+  a console of its own for anything it asks at start. It stays open, through
+  restarts too, until you close it on the page or `/exit` it in the app. A
+  conversation already running, under Remote Control or in a shell, isn't
+  opened twice.
+- **Claude Code titles:** a conversation's title is the name you gave it
+  (`/rename`, or a rename in claude.ai, which Claude Code copies to the box),
+  then Claude's own title, then your first prompt. The app's automatic titles
+  stay on Anthropic's servers, so a conversation the app started shows your
+  first prompt. Your last prompt is the line underneath.
+- **Codex:** lists Codex's conversations while Codex Remote Control is running,
+  from its daemon. Open ones are those the daemon has loaded. Archive moves a
+  conversation to Codex's archive, where it's kept.
 
 **After a long outage.** Restarted within four hours, Remote Control reconnects
 its own sessions. After that it starts afresh, and they drop out of the app. So
@@ -151,8 +169,13 @@ in the image. The manager page puts things there three ways:
 - **Environment:** settings apply the next time Remote Control or a
   shell starts. Hide a value and it's never sent to a browser again (names that
   look secret, like `GH_TOKEN`, hide themselves, and a hidden one stays hidden
-  until you remove it). Use the container environment for settings that change
-  executable lookup, hooks, proxy behavior, certificate trust or provider sign-in.
+  until you remove it). The page and the provisioning API refuse settings known
+  to change what runs, whom tools trust or where they send things: `PATH`,
+  editors and pagers, shell prompts, `MAKEFLAGS`, proxies, certificates,
+  `GIT_*` apart from the author and committer names, and the like. No such list
+  is complete. Set those in the container's environment or `config.yaml`, which only
+  refuse what would take the box's sign-ins away. A setting saved before it was
+  refused is listed as not applied, so you can remove it.
 - **SSH key:** generated on the box, with only its public half shown.
 
 Claude Code stores its sign-in and settings under `~/.claude` and
@@ -181,7 +204,11 @@ Send `Authorization: Bearer <token>` on each request. The API works before
 interactive setup, so automation can prepare a fresh box. It uses the
 manager's host allowlist and accepts direct requests from loopback. For network
 access, put HTTPS in front of opsbox and set `api.trusted_tls_proxy` or
-`OPSBOX_API_TRUSTED_TLS_PROXY` to the proxy's IP as seen by opsbox. Configure the
+`OPSBOX_API_TRUSTED_TLS_PROXY` to the proxy's IP as seen by opsbox. An ingress
+that runs on several nodes connects from each, so list each node's address
+(comma-separated in the variable). Addresses only, not a range: anything in a
+range could claim it came over HTTPS. A node's address also covers whatever
+else on that node reaches opsbox from it, such as other pods. Configure the
 proxy to overwrite `X-Forwarded-Proto` with `https` for requests served over TLS
 and keep the plain HTTP backend private.
 

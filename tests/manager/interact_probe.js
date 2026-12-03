@@ -101,11 +101,32 @@
       { run: function () { byId("tab-codex").click(); }, pause: 400 },
       { run: function () {
         report.codexControls = !byId("codex-actions").hidden && byId("rc-actions").hidden;
+        report.codexDetailHidden = byId("rc-detail").hidden;
+        byId("codex-pair").click();
+        byId("pair-dismiss").click();
+      }, pause: 400 },
+      { run: function () {
+        report.dismissedWhileCreating = byId("pair-result").hidden && !byId("pair-message").textContent;
+        byId("codex-pair").click();
+      }, pause: 400 },
+      { run: function () {
+        var message = byId("pair-message");
+        var dismiss = byId("pair-dismiss");
+        report.pairCode = message.textContent;
+        report.dismissOnRight = dismiss.getBoundingClientRect().left >= message.getBoundingClientRect().right;
+        dismiss.click();
+        report.dismissed = byId("pair-result").hidden && !message.textContent &&
+          document.activeElement === byId("codex-pair") && !byId("pane-codex").hidden;
+        byId("codex-pair").click();
+      }, pause: 400 },
+      { run: function () {
+        report.pairedAgain = !byId("pair-result").hidden && byId("pair-message").textContent === report.pairCode;
         byId("codex-actions").querySelector('form[action="/codex/restart"] button').click();
       } },
       { run: function () { byId("tab-shell").click(); }, pause: 600 },
       { run: function () {
         report.shellControls = !byId("shell-actions").hidden && byId("codex-actions").hidden;
+        report.clearedOnSwitch = byId("pair-result").hidden && !byId("pair-message").textContent;
         byId("shell-restart").click();
       }, pause: 600 }
     ];
@@ -410,10 +431,104 @@
     ];
   }
 
+  function finishingCodex() {
+    if (sessionStorage.getItem("codex-finish-probe-submitted")) {
+      report.stayedOnPage = false;
+      return [];
+    }
+    var finish = document.querySelector('form[action="/signin/codex/finish"]');
+    var fetch = window.fetch;
+    var replyToPoll;
+    window.fetch = function (url, options) {
+      if (url !== "/api/status") { return fetch(url, options); }
+      return new Promise(function (resolve) { replyToPoll = resolve; });
+    };
+    finish.addEventListener("submit", function (event) {
+      // Hold navigation open while the old status request is answered.
+      event.preventDefault();
+      report.finishSubmitted = true;
+    }, { once: true });
+    return [
+      { when: function () { return replyToPoll; }, run: function () {
+        finish.requestSubmit();
+        sessionStorage.setItem("codex-finish-probe-submitted", "1");
+        replyToPoll(new Response(null, { status: 401 }));
+      } },
+      { run: function () { report.stayedOnPage = document.body.contains(finish); } }
+    ];
+  }
+
+  // Manage active conversations: its tabs, its console, and folding it away,
+  // remembered across a reload.
+  function conversationsBox() {
+    var before = sessionStorage.getItem("conversations-probe-reloaded");
+    if (before) {
+      return [{ run: function () {
+        // What was seen before the reload, which started a new page and a new report.
+        Object.assign(report, JSON.parse(before));
+        report.afterReload = {
+          folded: byId("conversations-body").hidden,
+          expanded: byId("conversations-toggle").getAttribute("aria-expanded"),
+          codexSelected: byId("conversations-tab-codex").getAttribute("aria-selected"),
+          codexShown: !byId("conversations-codex").hidden,
+          claudeShown: !byId("conversations-claude").hidden
+        };
+        byId("conversations-toggle").click();
+        report.unfolded = !byId("conversations-body").hidden;
+      } }];
+    }
+    return [
+      { run: function () {
+        report.first = { claudeShown: !byId("conversations-claude").hidden, codexShown: !byId("conversations-codex").hidden };
+        document.querySelector("#conversations [data-console]").click();
+      }, pause: 400 },
+      { run: function () {
+        report.consoleOpened = !byId("conversation-frame").hidden;
+        byId("conversations-tab-codex").click();
+      } },
+      { run: function () {
+        report.onCodex = {
+          codexShown: !byId("conversations-codex").hidden,
+          claudeShown: !byId("conversations-claude").hidden,
+          codexSelected: byId("conversations-tab-codex").getAttribute("aria-selected"),
+          consolePutAway: byId("conversation-frame").hidden,
+          // The console box's own tabs are left alone.
+          remoteControlShown: !byId("pane-rc").hidden
+        };
+        byId("conversations-tab-codex").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+      } },
+      { run: function () {
+        report.afterArrow = { claudeShown: !byId("conversations-claude").hidden, focused: document.activeElement.id };
+        document.querySelector("#conversations [data-console]").click();
+      }, pause: 400 },
+      // Folded with a conversation's console open: the console goes, and so do the tabs.
+      { run: function () {
+        report.consoleOpenAgain = !byId("conversation-frame").hidden;
+        byId("conversations-toggle").click();
+        report.foldedWithConsole = {
+          consolePutAway: byId("conversation-frame").hidden,
+          tabsHidden: document.querySelector('#conversations [role="tablist"]').hidden
+        };
+        byId("conversations-toggle").click();
+        byId("conversations-tab-codex").click();
+        byId("conversations-toggle").click();
+      } },
+      { run: function () {
+        report.folded = {
+          hidden: byId("conversations-body").hidden,
+          expanded: byId("conversations-toggle").getAttribute("aria-expanded")
+        };
+        sessionStorage.setItem("conversations-probe-reloaded", JSON.stringify(report));
+        location.reload();
+      }, pause: 5000 }
+    ];
+  }
+
   window.addEventListener("load", function () {
     setTimeout(function () {
       var drive = document.querySelector("script[data-drive]").dataset.drive;
-      var drives = { uploads: uploadPage, "first-upload": firstUploadPage, providers: providerConsoles };
+      var drives = { uploads: uploadPage, "first-upload": firstUploadPage, providers: providerConsoles,
+                     "codex-finish": finishingCodex, conversations: conversationsBox };
       steps(drives[drive] ? drives[drive]() : document.querySelector("#code") ? signingInPage() : signedInPage());
     }, 200);
   });

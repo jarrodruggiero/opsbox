@@ -18,7 +18,7 @@
 # Provisioning API. Leave unset to keep it off.
 # api:
 #   token_file: /run/secrets/opsbox-api-token  # OPSBOX_API_TOKEN_FILE
-#   trusted_tls_proxy: 192.0.2.10             # OPSBOX_API_TRUSTED_TLS_PROXY
+#   trusted_tls_proxy: [192.0.2.10, 192.0.2.11]  # OPSBOX_API_TRUSTED_TLS_PROXY
 
 # Default environment for both providers and Shell. Quote each value.
 # Container variables and values saved in the manager take precedence.

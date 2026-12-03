@@ -9,9 +9,12 @@ import time
 from pathlib import Path
 
 import pytest
+from fake_codex_daemon import FakeDaemon
+from fake_codex_daemon import thread as codex_thread
 from webtest import Browser, StubRC, context_of, serve_box, sign_in
 
-from opsbox.manager import codex, render, web
+from opsbox.manager import codex, codex_threads, render, web
+from opsbox.manager.config import Config
 from opsbox.manager.sessions import session_id
 from opsbox.manager.supervisor import Console
 
@@ -68,14 +71,17 @@ def test_wizard_and_codex_only(provider_box, monkeypatch):
         assert f'name="mode" value="{value}"' in options
     assert browser.post("/signin/start", {"csrf": pre(browser)}).status == 400
     assert choose(browser, "codex").status == 303
+    assert "turn on device code sign-in" in render.page(browser.ctx())
     assert choose(Browser(box.port), "both").status == 400
     assert browser.get("/api/status").status == 401
     assert sign_into_codex(browser).status == 303
     assert box.manager.config.path.read_text() == "mode: codex\n"
     assert json.loads(box.manager.codex_owner_path.read_text()) == ["user-1", "workspace-1"]
     page = render.page(browser.ctx())
-    assert "Codex Remote Control" in page and 'id="tab-shell"' in page
-    assert "Claude Code Remote Control" not in page
+    assert "turn on device code sign-in" not in render.page(Browser(box.port).ctx())
+    assert 'aria-controls="pane-codex">Codex</button>' in page and 'id="tab-shell"' in page
+    assert 'id="tab-rc"' not in page
+    assert '<p class="sub" id="rc-detail"></p>' in page
     assert box.rc.calls == []
     assert browser.get("/console").status == 404
     assert browser.post("/rc/stop", {"csrf": browser.csrf()}).status == 404
@@ -106,8 +112,9 @@ def test_both_proofs_are_required_in_the_same_browser(provider_box):
     assert sign_in(browser).status == 303
     live = box.home / ".codex/auth.json"
     assert codex.identity(live) == ("user-1", "workspace-1")
-    assert "Claude Code Remote Control" in render.page(browser.ctx())
-    assert "Codex Remote Control" in render.page(browser.ctx())
+    page = render.page(browser.ctx())
+    assert 'aria-controls="pane-rc">Claude Code</button>' in page
+    assert 'aria-controls="pane-codex">Codex</button>' in page
     assert box.rc.calls == ["start"]
     stranger.cookies[web.SESSION_COOKIE] = box.manager.sessions.issue("Claude only")
     assert stranger.get("/api/status").status == 401
@@ -119,6 +126,104 @@ def test_both_proofs_are_required_in_the_same_browser(provider_box):
     assert browser.post("/box/signout", {"csrf": browser.csrf()}).status == 303
     assert stranger.get("/api/status").status == 401
     assert codex.identity(live) == ("user-1", "workspace-1")
+
+
+def test_dual_mode_keeps_the_device_challenge_until_the_cache_arrives(provider_box, monkeypatch):
+    box = provider_box
+    monkeypatch.setenv("OPSBOX_MODE", "both")
+    monkeypatch.setenv("FAKE_CODEX_DEFER_CACHE", "1")
+    box.manager.config = Config(box.home)
+    browser = Browser(box.port)
+    token = pre(browser)
+    assert browser.post("/signin/codex/start", {"csrf": token}).status == 303
+    flow = box.manager.codex_flow
+    until(lambda: not flow.completions.empty())
+
+    pending = browser.post("/signin/codex/finish", {"csrf": token})
+    assert pending.status == 400
+    assert "OpenAI approved your sign-in. Codex is still saving it." in context_of(pending)["error"]
+    assert browser.ctx()["codex_login"]["prompt"] == [codex.DEVICE_URL, "TEST-CODE"]
+    assert box.manager.codex_flow is flow
+    assert browser.get("/api/status").status == 401
+
+    (flow.home / "pending-auth.json").replace(flow.auth_path)
+    assert browser.post("/signin/codex/finish", {"csrf": token}).status == 303
+    page = render.page(browser.ctx())
+    assert "Sign in to Claude" in page and "Sign in with ChatGPT" not in page
+    assert browser.get("/api/status").status == 401
+    assert sign_in(browser).status == 303
+    assert browser.get("/api/status").status == 200
+    assert box.manager.codex_signed_in()
+
+
+def test_missing_codex_cache_times_out_from_approval(provider_box, monkeypatch):
+    box = provider_box
+    monkeypatch.setenv("FAKE_CODEX_DEFER_CACHE", "1")
+    clock = 1000
+    monkeypatch.setattr(codex, "monotonic", lambda: clock)
+    browser = Browser(box.port)
+    assert choose(browser, "codex").status == 303
+    token = pre(browser)
+    assert browser.post("/signin/codex/start", {"csrf": token}).status == 303
+    flow = box.manager.codex_flow
+    until(lambda: not flow.completions.empty())
+    clock += 59
+    pending = browser.post("/signin/codex/finish", {"csrf": token})
+    assert "Codex is still saving it" in context_of(pending)["error"]
+    clock += 1
+    failed = browser.post("/signin/codex/finish", {"csrf": token})
+    assert "Codex couldn't save it. Start sign-in again." in context_of(failed)["error"]
+    assert box.manager.codex_flow is None and not flow.home.exists()
+    assert browser.get("/api/status").status == 401
+    assert browser.post("/signin/codex/start", {"csrf": token}).status == 303
+
+
+def test_cache_can_arrive_just_after_device_code_expiry(provider_box, monkeypatch):
+    box = provider_box
+    monkeypatch.setenv("FAKE_CODEX_DEFER_CACHE", "1")
+    monkeypatch.setattr(codex, "DEVICE_CODE_LIFETIME", 1)
+    browser = Browser(box.port)
+    assert choose(browser, "codex").status == 303
+    token = pre(browser)
+    assert browser.post("/signin/codex/start", {"csrf": token}).status == 303
+    flow = box.manager.codex_flow
+    until(lambda: not flow.completions.empty())
+    # Cross the real cleanup timer's original deadline before the first Finish click.
+    time.sleep(1.1)
+    (flow.home / "pending-auth.json").replace(flow.auth_path)
+    assert browser.post("/signin/codex/finish", {"csrf": token}).status == 303
+    assert browser.get("/api/status").status == 200
+
+
+def test_cached_identity_requires_matching_approval_within_code_lifetime(tmp_path, monkeypatch):
+    flow = codex.LoginFlow(tmp_path)
+    flow.login_id = "current"
+    monkeypatch.setattr(codex, "identity", lambda path: ("user-1", "workspace-1"))
+    flow.completions.put((flow.expires - 1, {"loginId": "previous", "success": True}))
+    assert flow.account() is None
+    monkeypatch.setattr(codex, "monotonic", lambda: flow.expires + 1)
+    flow.completions.put((flow.expires, {"loginId": "current", "success": True}))
+    with pytest.raises(ValueError, match="device code expired"):
+        flow.account()
+
+
+def test_an_approval_in_the_codes_last_minute_outlives_it(tmp_path, monkeypatch):
+    """Approved just before the code expired, Finish after: Codex is still saving it, not "expired"."""
+    flow = codex.LoginFlow(tmp_path)
+    flow.login_id = "current"
+    flow.completions.put((flow.expires - 1, {"loginId": "current", "success": True}))
+    monkeypatch.setattr(codex, "monotonic", lambda: flow.expires + 30)
+    assert flow.account() is None
+    monkeypatch.setattr(codex, "identity", lambda path: ("user-1", "workspace-1"))
+    assert flow.account() == ("user-1", "workspace-1")
+
+
+def test_a_request_from_codex_is_not_taken_for_a_reply(tmp_path):
+    """Codex's own requests carry ids too: only a reply, with no method, answers ours."""
+    flow = codex.LoginFlow(tmp_path)
+    flow._read(iter(['{"id": 2, "method": "item/tool/requestUserInput", "params": {}}\n',
+                     '{"id": 2, "result": {"loginId": "x"}}\n']))
+    assert flow.replies.get_nowait() == {"id": 2, "result": {"loginId": "x"}}
 
 
 def test_losing_mode_keeps_the_codex_owner_and_refuses_setup(provider_box):
@@ -286,8 +391,59 @@ def test_shell_restart_replaces_only_its_browser_shell(provider_box):
     assert box.rc.calls == ["start"]
 
 
-def test_a_codex_only_box_has_no_conversations(provider_box):
-    """Conversations are Claude's: on a Codex box nothing lists them, and nothing can open one."""
+def test_codex_conversations_are_listed_and_archived_from_the_page(provider_box):
+    """Through the daemon's socket: the page lists them, and archives only one it listed, with the page's token."""
+    box = provider_box
+    browser = Browser(box.port)
+    assert choose(browser, "codex").status == 303
+    assert sign_into_codex(browser).status == 303
+    first, second, never = (f"01a23725-8241-7223-a1c4-0eddf6b6185{n}" for n in range(3))
+    daemon = FakeDaemon(box.manager.codex_home, [
+        codex_thread(first, name="Fix the alert", cwd=str(box.home / "workspace"), state="idle", updated=200),
+        codex_thread(second, preview="older one", cwd="/elsewhere", updated=100),
+    ])
+    try:
+        box.manager.codex_threads = codex_threads.Threads(box.manager.codex_home)
+        assert browser.ctx()["codex_conversations"] == {"rows": [
+            {"id": first, "title": "Fix the alert", "folder": "~/workspace", "last_active": 200.0, "state": "idle"},
+            {"id": second, "title": "older one", "folder": "/elsewhere", "last_active": 100.0, "state": "notLoaded"},
+        ], "more": 0}
+        assert browser.post("/codex/conversations/archive", {"csrf": "wrong", "id": first}).status == 403
+        assert browser.post("/codex/conversations/archive", {"csrf": browser.csrf(), "id": never}).status == 400
+        assert browser.post("/codex/conversations/archive", {"csrf": browser.csrf(), "id": first}).status == 303
+        archived = [r["params"] for r in daemon.requests if r.get("method") == "thread/archive"]
+        assert archived == [{"threadId": first}]
+        assert [r["id"] for r in browser.ctx()["codex_conversations"]["rows"]] == [second]
+    finally:
+        daemon.stop()
+
+
+def test_only_the_newest_codex_conversations_are_shown_until_asked_for_all(provider_box):
+    """As for Claude's: CONVERSATIONS_SHOWN at first, and an open one however old."""
+    box = provider_box
+    browser = Browser(box.port)
+    assert choose(browser, "codex").status == 303
+    assert sign_into_codex(browser).status == 303
+    count = web.CONVERSATIONS_SHOWN + 3
+    ids = [f"01a23725-8241-7223-a1c4-{n:012x}" for n in range(count)]
+    # The oldest is the open one.
+    daemon = FakeDaemon(box.manager.codex_home, [
+        codex_thread(thread_id, name=f"n{n}", updated=1000 + n, state="idle" if n == 0 else "notLoaded")
+        for n, thread_id in enumerate(ids)
+    ])
+    try:
+        box.manager.codex_threads = codex_threads.Threads(box.manager.codex_home)
+        listed = browser.ctx()["codex_conversations"]
+        assert (len(listed["rows"]), listed["more"]) == (web.CONVERSATIONS_SHOWN + 1, 2)
+        assert listed["rows"][0]["id"] == ids[-1] and listed["rows"][-1]["id"] == ids[0]
+        every = json.loads(browser.get("/?conversations=all").body.decode()[len("<html>"):-len("</html>")])
+        assert (len(every["codex_conversations"]["rows"]), every["codex_conversations"]["more"]) == (count, 0)
+    finally:
+        daemon.stop()
+
+
+def test_a_codex_only_box_lists_only_codex_conversations(provider_box):
+    """Claude's conversations: on a Codex box nothing lists them, and nothing can open one. Codex's are listed instead."""
     box = provider_box
     folder = box.home / ".claude/projects/-home-opsbox-workspace"
     folder.mkdir(parents=True)
@@ -299,7 +455,11 @@ def test_a_codex_only_box_has_no_conversations(provider_box):
     assert sign_into_codex(browser).status == 303
     ctx = browser.ctx()
     assert ctx["conversations"] == {"rows": [], "more": 0}
-    assert 'id="conversations"' not in render.page(ctx)
+    page = render.page(ctx)
+    assert 'id="conversations-claude"' not in page and 'id="conversation-frame"' not in page
+    # No Remote Control daemon in the test, so nothing to list: it says why.
+    assert 'id="conversations-codex"' in page and "while Codex Remote Control is running" in page
+    assert 'role="tablist" aria-label="Conversations"' not in page
     for path in ("/conversations/open", "/conversations/close", "/conversations/input"):
         assert browser.post(path, {"csrf": browser.csrf(), "id": conversation}).status == 404, path
     assert box.resumed.opened == []

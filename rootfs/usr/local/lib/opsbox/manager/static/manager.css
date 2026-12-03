@@ -208,6 +208,7 @@ main.narrow { max-width: 28rem; padding-top: 12vh; }
 .rowname { font-family: var(--mono); font-size: var(--fs-small); font-weight: 600; overflow-wrap: anywhere; }
 .rowmeta { color: var(--muted); font-size: var(--fs-small); overflow-wrap: anywhere; }
 .rowmeta.value { font-family: var(--mono); }
+.rowmeta.refused { color: var(--warn); }
 .tag {
   margin-left: var(--sp-1);
   padding: 0.05rem 0.45rem;
@@ -233,6 +234,35 @@ code.block + .rowmeta { margin-top: var(--sp-2); }
 /* A conversation's title is words, not a path. */
 .conversation .rowname { font-family: inherit; font-size: var(--fs-body); }
 .untitled { color: var(--muted); font-weight: 400; }
+.lastprompt { margin-top: 0.1rem; }
+
+/* The heading folds its box away: a heading still, with the arrow saying which way. */
+h2 > button.disclosure {
+  min-height: var(--control-small);
+  gap: var(--sp-2);
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: inherit;
+  font-weight: inherit;
+  letter-spacing: inherit;
+}
+h2 > button.disclosure::before {
+  content: "\25BE";
+  width: 1em;
+  color: var(--muted);
+}
+h2 > button.disclosure[aria-expanded="false"]::before { content: "\25B8"; }
+h2 > button.disclosure:active { transform: none; }
+
+/* Past conversations, behind their own disclosure under the open ones. */
+details.past { margin-top: var(--sp-3); }
+details.past > summary {
+  width: fit-content;
+  color: var(--accent);
+  font-size: var(--fs-small);
+  cursor: pointer;
+}
 .more { margin-top: var(--sp-2); font-size: var(--fs-small); }
 .more a { color: var(--accent); }
 
@@ -348,8 +378,10 @@ label.check input { width: 1rem; height: 1rem; min-height: 0; margin: 0; accent-
   margin: 0;
   accent-color: var(--accent);
 }
-.device-code { font-size: 1.125rem; font-weight: 650; }
-.signin .steps .actions { margin: var(--sp-2) 0; }
+.device-step { display: grid; gap: var(--sp-2); justify-items: start; min-width: 0; }
+.device-code-row { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
+.device-code { font-size: 1.125rem; font-weight: 650; overflow-wrap: anywhere; }
+.device-code-row button { flex: none; }
 .steps { display: grid; gap: var(--sp-3); margin-top: var(--sp-3); padding: 0; list-style: none; counter-reset: step; }
 .steps > li { display: grid; grid-template-columns: 1.75rem minmax(0, 1fr); gap: var(--sp-2); align-items: start; counter-increment: step; }
 .steps > li::before {
@@ -383,6 +415,7 @@ label.check input { width: 1rem; height: 1rem; min-height: 0; margin: 0; accent-
   border-radius: var(--radius-sm);
 }
 .callout p { flex: 1 1 14rem; min-width: 0; font-weight: 550; overflow-wrap: anywhere; }
+#pair-result { flex-wrap: nowrap; }
 
 /* ── the console ───────────────────────────────────────────────────────── */
 
