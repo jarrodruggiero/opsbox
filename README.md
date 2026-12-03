@@ -62,7 +62,9 @@ completing setup stays signed in. Existing shells close and other browsers must
 sign in to both services.
 
 **The console** shows the configured provider tabs and **Shell**. Each provider's
-Start, Stop, and Restart controls affect its own service. **Shell** opens Bash as
+Start, Stop, and Restart controls affect its own service, and its tab's mark
+shows that service's state: ● running, ◐ connecting, ? waiting for you,
+! restarting soon after a failure, ■ stopped, or ○ not signed in. **Shell** opens Bash as
 `opsbox` in `~/workspace`. Its Restart button replaces only this browser's shell
 with a fresh one. Shells survive a page reload and close after 12 hours
 unviewed with nothing running. Shell output stays out of `docker logs`.

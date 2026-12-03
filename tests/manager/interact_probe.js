@@ -701,6 +701,16 @@
       { when: function () { return document.querySelector(pane + " .xterm-helper-textarea"); }, run: function () {
         report.opened = { tabs: tabsNow(), pasteShown: !byId("term-paste").hidden,
                           statusHidden: byId("rc-status").hidden, actions: shownActions() };
+        var icon = byId("tab-shell").querySelector("svg.tabicon").getBoundingClientRect();
+        report.shellIcon = { width: icon.width, height: icon.height,
+                             fontSize: parseFloat(getComputedStyle(byId("tab-shell")).fontSize) };
+        // The providers' tabs, as the status the page asked for at once has them.
+        report.remote = ["rc", "codex"].map(function (name) {
+          var tab = byId("tab-" + name);
+          var mark = tab.querySelector(".activity");
+          return { mark: mark.textContent, markClass: mark.className, tooltip: tab.title,
+                   label: tab.getAttribute("aria-label") };
+        });
         // The server has ended it: a key goes nowhere, and Enter opens it again.
         typeInto(pane, "q");
       } },

@@ -18,7 +18,8 @@ STATE_LABELS = {
     "running": ("\u25cf", "Running"),
     "starting": ("\u25d0", "Connecting"),
     "stopped": ("\u25a0", "Stopped"),
-    "backing-off": ("\u25d0", "Restarting soon"),
+    # Not connecting's ◐: on a tab, with the motion off, only colour would tell them apart.
+    "backing-off": ("!", "Restarting soon"),
     "asking": ("?", "Waiting for you"),
     "signed-out": ("\u25cb", "Not signed in"),
 }

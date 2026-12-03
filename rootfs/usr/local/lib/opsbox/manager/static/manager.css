@@ -466,9 +466,11 @@ button.tab[aria-selected="true"] { background: var(--panel-solid); color: var(--
 /* The tabs fill the line beside the actions before they scroll, and on a
    phone take a line of their own above them. */
 #console .headgroup { flex: 1 1 20rem; max-width: 100%; }
-/* A conversation's tab: what it's doing, then its title, cut short. The
-   whole title is the tab's tooltip. */
-button.tab.conversation-tab { display: inline-flex; align-items: center; gap: 0.4rem; max-width: 13rem; }
+/* A console tab: what it's doing, or for Shell an icon, then its name. A
+   conversation's title is cut short, and the whole of it is its tooltip. */
+#console button.tab { display: inline-flex; align-items: center; gap: 0.4rem; }
+button.tab.conversation-tab { max-width: 13rem; }
+.tabicon { flex: none; width: 1em; height: 1em; }
 .conversation-tab .label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .activity { flex: none; width: 1ch; text-align: center; font-weight: 700; line-height: 1; }
 .activity-ready { color: var(--act-ready); }
@@ -476,8 +478,16 @@ button.tab.conversation-tab { display: inline-flex; align-items: center; gap: 0.
 .activity-waiting { color: var(--act-waiting); }
 .activity-shell { color: var(--act-shell); font-family: var(--mono); }
 .activity-error { color: var(--act-error); font-weight: 700; }
+/* Remote Control's own state on its tab, in the same colours: running as
+   ready, connecting as working, a question as waiting, a restart after a
+   failure as an error, and greyed while off. */
+.remote-running { color: var(--act-ready); }
+.remote-starting { color: var(--act-working); animation: turning 1.6s linear infinite; }
+.remote-asking { color: var(--act-waiting); }
+.remote-backing-off { color: var(--act-error); }
+.remote-stopped, .remote-signed-out { color: var(--muted); }
 @keyframes turning { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .activity-working { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .activity-working, .remote-starting { animation: none; } }
 
 /* Always near-black, in both themes: it's a terminal. */
 .termframe {

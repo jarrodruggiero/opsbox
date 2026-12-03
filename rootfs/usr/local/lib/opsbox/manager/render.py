@@ -231,6 +231,14 @@ def _sign_in_page(ctx: dict) -> str:
     return _signin(ctx)
 
 
+# The shell's tab: a terminal, as it has no state to show.
+SHELL_ICON = (
+    '<svg class="tabicon" viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none"'
+    ' stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">'
+    '<path d="M3.5 2.5h9a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2zM4.5 6.5 6.5 8l-2 1.5M8 10h3.5"/></svg>'
+)
+
+
 def _console(ctx: dict) -> str:
     """The configured provider consoles and the session's shell."""
     mode = ctx.get("mode", "claude")
@@ -244,9 +252,17 @@ def _console(ctx: dict) -> str:
     for index, (name, label, data) in enumerate(panels):
         selected = "false" if index else "true"
         hidden = " hidden" if index else ""
+        if name == "shell":
+            mark, named = SHELL_ICON, ""
+        else:
+            # Remote Control's state, as the conversations' tabs show theirs.
+            state = data.get("state", "")
+            symbol, word = STATE_LABELS.get(state, ("?", "Unknown"))
+            mark = f'<span class="activity remote-{e(state)}" aria-hidden="true">{symbol}</span>'
+            named = f' title="{label} \u2014 {e(word)}" aria-label="{label}, {e(word)}"'
         tabs.append(
             f'<button type="button" role="tab" class="tab" id="tab-{name}" data-tab="{name}"'
-            f' aria-selected="{selected}" aria-controls="pane-{name}">{label}</button>'
+            f' aria-selected="{selected}" aria-controls="pane-{name}"{named}>{mark}<span class="label">{label}</span></button>'
         )
         panes.append(
             f'<div class="terminal" id="pane-{name}" role="tabpanel" aria-labelledby="tab-{name}"{hidden}></div>'

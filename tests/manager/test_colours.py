@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from opsbox.manager.supervisor import STATE_LABELS
+
 STATIC = Path(__file__).resolve().parents[2] / "rootfs/usr/local/lib/opsbox/manager/static"
 CSS = (STATIC / "manager.css").read_text()
 LIGHT_PART, DARK_PART = CSS.split("@media (prefers-color-scheme: dark)", 1)
@@ -17,6 +19,12 @@ TOKEN = re.compile(r"--([a-z-]+):\s*([^;]+);")
 
 LIGHT = dict(TOKEN.findall(LIGHT_PART))
 DARK = {**LIGHT, **dict(TOKEN.findall(DARK_PART.split("\n}\n", 1)[0]))}
+
+
+def rules(selector_part: str) -> list[str]:
+    """The declarations of every rule whose selector names this class, outside media blocks too."""
+    return [body for selectors, body in re.findall(r"([^{}]+)\{([^{}]*)\}", CSS)
+            if re.search(rf"{re.escape(selector_part)}(?![\w-])", selectors)]
 
 
 def luminance(colour: str) -> float:
@@ -76,3 +84,21 @@ def test_the_terminal_uses_the_page_s_colours() -> None:
     ground = backgrounds.pop()
     assert f"background: {ground};" in CSS
     assert f"background-color: {ground};" in CSS
+
+
+@pytest.mark.parametrize("state", sorted(STATE_LABELS))
+def test_each_remote_control_state_has_a_colour_on_its_tab(state: str) -> None:
+    """A provider's tab colours its mark by the state, as a conversation's tab does."""
+    assert any("color:" in body for body in rules(f".remote-{state}")), state
+
+
+def test_whatever_turns_stops_for_reduced_motion() -> None:
+    """Every mark that keeps turning is listed where reduced motion turns animation off."""
+    reduced = CSS[CSS.index("@media (prefers-reduced-motion: reduce)"):]
+    reduced = reduced[:reduced.index("}") + 1]
+    animated = [selectors.strip() for selectors, body in re.findall(r"([^{}@]+)\{([^{}]*)\}", CSS)
+                if "animation:" in body and "infinite" in body]
+    assert animated, "no animated rule found: the test would pass whatever the stylesheet said"
+    for selectors in animated:
+        for selector in selectors.split(","):
+            assert selector.strip() in reduced, selector
