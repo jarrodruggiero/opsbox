@@ -207,6 +207,25 @@ def test_cached_identity_requires_matching_approval_within_code_lifetime(tmp_pat
         flow.account()
 
 
+def test_an_approval_in_the_codes_last_minute_outlives_it(tmp_path, monkeypatch):
+    """Approved just before the code expired, Finish after: Codex is still saving it, not "expired"."""
+    flow = codex.LoginFlow(tmp_path)
+    flow.login_id = "current"
+    flow.completions.put((flow.expires - 1, {"loginId": "current", "success": True}))
+    monkeypatch.setattr(codex, "monotonic", lambda: flow.expires + 30)
+    assert flow.account() is None
+    monkeypatch.setattr(codex, "identity", lambda path: ("user-1", "workspace-1"))
+    assert flow.account() == ("user-1", "workspace-1")
+
+
+def test_a_request_from_codex_is_not_taken_for_a_reply(tmp_path):
+    """Codex's own requests carry ids too: only a reply, with no method, answers ours."""
+    flow = codex.LoginFlow(tmp_path)
+    flow._read(iter(['{"id": 2, "method": "item/tool/requestUserInput", "params": {}}\n',
+                     '{"id": 2, "result": {"loginId": "x"}}\n']))
+    assert flow.replies.get_nowait() == {"id": 2, "result": {"loginId": "x"}}
+
+
 def test_losing_mode_keeps_the_codex_owner_and_refuses_setup(provider_box):
     box = provider_box
     owner = Browser(box.port)
