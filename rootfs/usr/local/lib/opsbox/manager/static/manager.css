@@ -40,7 +40,7 @@
   --line: rgb(20 40 44 / 0.12);
   --up: #1a7f37;
   --down: #c62828;
-  --warn: #a16207;
+  --warn: #945a06;
   --danger: #c62828;
   --shadow-sm: 0 1px 2px rgb(15 30 34 / 0.06);
   --shadow: 0 10px 30px rgb(15 30 34 / 0.1);
@@ -146,9 +146,7 @@ h2 { font-size: var(--fs-h2); font-weight: 620; letter-spacing: -0.008em; }
   font-weight: 600;
   white-space: nowrap;
 }
-.state-running .symbol { color: var(--up); }
-.state-starting .symbol, .state-backing-off .symbol, .state-asking .symbol { color: var(--warn); }
-.state-stopped .symbol, .state-signed-out .symbol { color: var(--muted); }
+/* A badge's symbol takes the colour of the same state's mark on a tab: see .remote-*, below. */
 
 /* ── the page ──────────────────────────────────────────────────────────── */
 
@@ -478,14 +476,16 @@ button.tab.conversation-tab { max-width: 13rem; }
 .activity-waiting { color: var(--act-waiting); }
 .activity-shell { color: var(--act-shell); font-family: var(--mono); }
 .activity-error { color: var(--act-error); font-weight: 700; }
-/* Remote Control's own state on its tab, in the same colours: running as
-   ready, connecting as working, a question as waiting, a restart after a
-   failure as an error, and greyed while off. */
-.remote-running { color: var(--act-ready); }
-.remote-starting { color: var(--act-working); animation: turning 1.6s linear infinite; }
-.remote-asking { color: var(--act-waiting); }
-.remote-backing-off { color: var(--act-error); }
-.remote-stopped, .remote-signed-out { color: var(--muted); }
+/* A state, on a provider's tab and in a status badge alike, in the
+   conversations' colours: running as ready, connecting as working, a
+   question as waiting, a restart after a failure as an error, and greyed
+   while off. */
+.remote-running, .state-running .symbol { color: var(--act-ready); }
+.remote-starting, .state-starting .symbol { color: var(--act-working); }
+.remote-asking, .state-asking .symbol { color: var(--act-waiting); }
+.remote-backing-off, .state-backing-off .symbol { color: var(--act-error); }
+.remote-stopped, .remote-signed-out, .state-stopped .symbol, .state-signed-out .symbol { color: var(--muted); }
+.remote-starting { animation: turning 1.6s linear infinite; }
 @keyframes turning { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .activity-working, .remote-starting { animation: none; } }
 

@@ -28,11 +28,14 @@ def rules(selector_part: str) -> list[str]:
 
 
 def luminance(colour: str) -> float:
-    """WCAG relative luminance of #rgb or #rrggbb."""
-    digits = colour.lstrip("#")
-    if len(digits) == 3:
-        digits = "".join(c * 2 for c in digits)
-    channels = [int(digits[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+    """WCAG relative luminance of #rgb, #rrggbb or rgb(r g b)."""
+    if colour.startswith("rgb("):
+        channels = [int(part) / 255 for part in colour[4:-1].replace(",", " ").split()]
+    else:
+        digits = colour.lstrip("#")
+        if len(digits) == 3:
+            digits = "".join(c * 2 for c in digits)
+        channels = [int(digits[i:i + 2], 16) / 255 for i in (0, 2, 4)]
     r, g, b = (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels)
     return 0.2126 * r + 0.7152 * g + 0.0722 * b
 
@@ -52,11 +55,19 @@ def test_words_on_the_page_are_readable(theme: dict[str, str], ink: str, ground:
 
 
 @pytest.mark.parametrize("theme", [LIGHT, DARK], ids=["light", "dark"])
-@pytest.mark.parametrize("symbol", ["up", "warn"])
 @pytest.mark.parametrize("ground", ["bg", "panel-solid", "sunken"])
-def test_status_symbols_stand_out(theme: dict[str, str], symbol: str, ground: str) -> None:
-    """They're graphics, at 3:1: a status's word is in the text colour."""
-    assert contrast(theme[symbol], theme[ground]) >= 3
+def test_a_notices_edge_and_a_refusal_stand_out(theme: dict[str, str], ground: str) -> None:
+    """Up is a notice's edge, a graphic, at 3:1. Warn is the words of a refused row, so 4.5:1."""
+    assert contrast(theme["up"], theme[ground]) >= 3
+    assert contrast(theme["warn"], theme[ground]) >= 4.5
+
+
+@pytest.mark.parametrize("theme", [LIGHT, DARK], ids=["light", "dark"])
+@pytest.mark.parametrize("mark", ["act-ready", "act-working", "act-waiting", "act-shell", "act-error"])
+@pytest.mark.parametrize("ground", ["bg", "panel-solid", "sunken"])
+def test_the_marks_are_readable(theme: dict[str, str], mark: str, ground: str) -> None:
+    """A tab's mark or a badge's symbol is all an unselected tab has to say: held to the words' 4.5:1."""
+    assert contrast(theme[mark], theme[ground]) >= 4.5
 
 
 @pytest.mark.parametrize("theme", [LIGHT, DARK], ids=["light", "dark"])
@@ -102,3 +113,16 @@ def test_whatever_turns_stops_for_reduced_motion() -> None:
     for selectors in animated:
         for selector in selectors.split(","):
             assert selector.strip() in reduced, selector
+
+
+def colour_of(selector: str) -> str:
+    """The colour the stylesheet gives this selector, which has to be one."""
+    colours = {value.strip() for body in rules(selector) for value in re.findall(r"(?<![-\w])color:([^;]+);", body)}
+    assert len(colours) == 1, (selector, colours)
+    return colours.pop()
+
+
+@pytest.mark.parametrize("state", sorted(STATE_LABELS))
+def test_a_states_badge_and_tab_mark_agree(state: str) -> None:
+    """The top bar's badge and a provider's tab show one state in one colour."""
+    assert colour_of(f".state-{state} .symbol") == colour_of(f".remote-{state}")
