@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -80,7 +81,8 @@ def test_wizard_and_codex_only(provider_box, monkeypatch):
     assert json.loads(box.manager.codex_owner_path.read_text()) == ["user-1", "workspace-1"]
     page = render.page(browser.ctx())
     assert "turn on device code sign-in" not in render.page(Browser(box.port).ctx())
-    assert 'aria-controls="pane-codex">Codex</button>' in page and 'id="tab-shell"' in page
+    assert re.search(r'aria-controls="pane-codex"[^>]*>.*?<span class="label">Codex</span></button>', page)
+    assert 'id="tab-shell"' in page
     assert 'id="tab-rc"' not in page
     assert '<p class="sub" id="rc-detail"></p>' in page
     assert box.rc.calls == []
@@ -114,8 +116,8 @@ def test_both_proofs_are_required_in_the_same_browser(provider_box):
     live = box.home / ".codex/auth.json"
     assert codex.identity(live) == ("user-1", "workspace-1")
     page = render.page(browser.ctx())
-    assert 'aria-controls="pane-rc">Claude Code</button>' in page
-    assert 'aria-controls="pane-codex">Codex</button>' in page
+    assert re.search(r'aria-controls="pane-rc"[^>]*>.*?<span class="label">Claude Code</span></button>', page)
+    assert re.search(r'aria-controls="pane-codex"[^>]*>.*?<span class="label">Codex</span></button>', page)
     assert box.rc.calls == ["start"]
     stranger.cookies[web.SESSION_COOKIE] = box.manager.sessions.issue("Claude only")
     assert stranger.get("/api/status").status == 401

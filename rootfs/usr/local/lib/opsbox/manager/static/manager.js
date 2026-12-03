@@ -943,6 +943,18 @@
     tabs[name].setAttribute("aria-label", titles[name] + (known ? ", " + ACTIVITY[known][1] : ""));
   }
 
+  // A provider's tab: its Remote Control's state, as a conversation's tab shows its own.
+  function showRemote(name) {
+    var state = remoteStatus[name];
+    if (!has(tabs, name) || !state || typeof state.state !== "string") { return; }
+    var mark = tabs[name].querySelector(".activity");
+    var label = tabs[name].querySelector(".label").textContent;
+    mark.className = "activity remote-" + state.state;
+    mark.textContent = state.symbol;
+    tabs[name].title = label + " — " + state.word;
+    tabs[name].setAttribute("aria-label", label + ", " + state.word);
+  }
+
   // The tabs open before the reload, for conversations still on the page, and
   // the one that was in view if it was one of them. Not Shell: showing it
   // would open a shell.
@@ -1184,6 +1196,7 @@
     if (status.conversations) { heldStatus = status.conversations; }
     if (status.codexConversations) { codexStatus = status.codexConversations; }
     names.forEach(function (name) { if (isConversationTab(name)) { showActivity(name); } });
+    ["rc", "codex"].forEach(showRemote);
     var questionText = document.getElementById("rc-question-text");
     if (questionText) { questionText.textContent = rc.question || ""; }
     // What a click answers: the question on the screen, not whichever comes next.

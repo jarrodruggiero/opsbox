@@ -248,6 +248,44 @@ def test_the_console_has_both_terminals_with_real_tabs() -> None:
     assert 'role="tab"' in page and 'aria-controls="pane-shell"' in page
 
 
+def console_tab(page: str, name: str) -> str:
+    match = re.search(rf'<button type="button" role="tab" class="tab" id="tab-{name}"[^>]*>.*?</button>', page)
+    assert match, name
+    return match.group(0)
+
+
+@pytest.mark.parametrize("state", sorted(STATE_LABELS))
+def test_a_providers_tab_shows_its_remote_controls_state(state: str) -> None:
+    """As a conversation's tab shows what it's doing: the symbol, coloured by its state's class, and the
+    word on hover and to a screen reader. Each provider its own."""
+    symbol, word = STATE_LABELS[state]
+    page = render.page(ctx(mode="both", rc={**ctx()["rc"], "state": state}, codex_rc={"state": "signed-out"},
+                           codex_signed_in=True, codex_conversations=None))
+    claude = console_tab(page, "rc")
+    assert f' title="Claude Code \u2014 {word}" aria-label="Claude Code, {word}">' in claude
+    assert claude.endswith(f'<span class="activity remote-{state}" aria-hidden="true">{symbol}</span>'
+                           '<span class="label">Claude Code</span></button>')
+    codex = console_tab(page, "codex")
+    assert ' title="Codex \u2014 Not signed in" aria-label="Codex, Not signed in">' in codex
+    assert codex.endswith('<span class="activity remote-signed-out" aria-hidden="true">\u25cb</span>'
+                          '<span class="label">Codex</span></button>')
+
+
+def test_each_state_has_a_mark_of_its_own() -> None:
+    """On an unselected tab the mark is all there is, and colour alone can't tell two states apart."""
+    symbols = [symbol for symbol, _ in STATE_LABELS.values()]
+    assert len(set(symbols)) == len(symbols)
+
+
+def test_the_shells_tab_has_a_terminal_icon() -> None:
+    """It has no state to show, and would be the only tab without a mark."""
+    shell = console_tab(render.page(ctx()), "shell")
+    assert shell.endswith(render.SHELL_ICON + '<span class="label">Shell</span></button>')
+    assert render.SHELL_ICON.startswith('<svg class="tabicon" viewBox="0 0 16 16" aria-hidden="true"')
+    # Named by its label alone, with no state to add.
+    assert "aria-label" not in shell and "title=" not in shell
+
+
 def test_the_settings_form_takes_any_name_and_value() -> None:
     """Both are typed: there is no list to choose from."""
     page = render.page(ctx())

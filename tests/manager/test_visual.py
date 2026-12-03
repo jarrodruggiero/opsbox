@@ -589,6 +589,8 @@ def test_codex_conversation_tabs() -> None:
     first, second = ctx["codex_conversations"]["rows"][:2]
     first.update(activity="working", ends=True)
     second.update(activity="error", closed_while_opening=True)
+    # Rendered connecting; the status the page then asks for says running.
+    ctx["codex_rc"]["state"] = "starting"
     claude = ctx["conversations"]["rows"][0]
     claude["held"]["ends"] = True
     # Then reloaded while Codex Remote Control isn't running: its conversations aren't listed.
@@ -601,6 +603,16 @@ def test_codex_conversation_tabs() -> None:
         "id": f"tab-codex-conversation-{first['id']}", "label": first["title"],
         "tooltip": f"{first['title']} \u2014 Working\u2026", "selected": "true",
         "icon": "\u25d0", "iconClass": "activity activity-working"}]
+    # Each provider's tab shows its Remote Control's state, kept current: Claude Code was rendered
+    # running and is now asking, Codex was rendered connecting and is now running.
+    assert report["remote"] == [
+        {"mark": "?", "markClass": "activity remote-asking", "tooltip": "Claude Code \u2014 Waiting for you",
+         "label": "Claude Code, Waiting for you"},
+        {"mark": "\u25cf", "markClass": "activity remote-running", "tooltip": "Codex \u2014 Running",
+         "label": "Codex, Running"}]
+    # Shell's icon is drawn, a square the size of the tab's text.
+    icon = report["shellIcon"]
+    assert icon["width"] == icon["height"] == icon["fontSize"] > 0
     # Typed into, so Paste is there; no badge, as the tab's mark says it all.
     assert report["opened"]["pasteShown"] is True and report["opened"]["statusHidden"] is True
     assert report["opened"]["actions"] == ["Close tab"]
