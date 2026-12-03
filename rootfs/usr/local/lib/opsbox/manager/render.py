@@ -551,12 +551,14 @@ def _signed_in(ctx: dict) -> str:
         signin = _codex_signin(ctx)
     elif codex_login.get("proved") or (mode == "claude" and not box.get("loggedIn") and not box.get("unknown")):
         signin = _signin(ctx)
-    claude = _claude(ctx) if mode in ("claude", "both") else ""
-    codex_account = _codex_account(ctx) if mode in ("codex", "both") else ""
+    accounts = (_claude(ctx) if mode in ("claude", "both") else "") + (_codex_account(ctx) if mode in ("codex", "both") else "")
+    # Both accounts side by side, as the boxes above are paired; one alone takes the width.
+    if mode == "both":
+        accounts = f'<div class="twoup">{accounts}</div>'
     return (
         f'<main>{_notices(ctx)}{signin}{_console(ctx)}{_conversations(ctx)}'
         f'<div class="twoup">{_files(ctx)}{_environment(ctx)}</div>'
-        f'<div class="twoup">{_ssh(ctx)}{_browsers(ctx)}</div>{claude}{codex_account}</main>'
+        f'<div class="twoup">{_ssh(ctx)}{_browsers(ctx)}</div>{accounts}</main>'
         '<dialog id="confirm" aria-labelledby="confirm-text"><p id="confirm-text"></p>'
         '<form method="dialog" class="formactions"><button class="secondary" value="cancel">Cancel</button>'
         '<button class="solid-danger" id="confirm-ok" value="ok">Confirm</button></form></dialog>'

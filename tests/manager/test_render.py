@@ -466,6 +466,21 @@ def test_both_providers_get_a_tab_each() -> None:
     assert "data-tab=" not in section
 
 
+@pytest.mark.parametrize(("mode", "paired"), [("both", True), ("claude", False), ("codex", False)])
+def test_the_account_boxes_sit_side_by_side_only_when_there_are_two(mode, paired) -> None:
+    """Claude's and Codex's boxes paired in both mode; one alone takes the page's width."""
+    page = render.page(ctx(mode=mode, codex_rc={"state": "running"}, codex_signed_in=True, codex_conversations=None))
+    accounts = page[page.index('id="browsers"'):page.index("</main>")]
+    claude, codex = '<section class="panel" id="claude">', '<section class="panel" id="codex">'
+    assert (claude in accounts) == (mode != "codex") and (codex in accounts) == (mode != "claude")
+    assert ('<div class="twoup"><section class="panel" id="claude">' in accounts) == paired
+    if paired:
+        # Claude's first, and the pair closes after Codex's.
+        assert accounts.index(claude) < accounts.index(codex) and accounts.endswith("</section></div>")
+    else:
+        assert accounts.endswith("</section>") and accounts.count('<div class="twoup">') == 0
+
+
 def test_a_conversation_with_no_time_shows_none() -> None:
     """Not 1 Jan 1970: a Codex conversation whose time the daemon couldn't give."""
     page = render.page(ctx(mode="codex", codex_rc={"state": "running"}, codex_signed_in=True, codex_conversations={

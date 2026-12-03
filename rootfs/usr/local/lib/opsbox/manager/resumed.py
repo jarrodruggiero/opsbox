@@ -1,8 +1,11 @@
 """Hold past conversations open in the Claude app, and open them again after a restart.
 
-Each one is its own `claude --resume <id> --remote-control`, kept running by
-the same supervisor as Remote Control, with a console of its own for anything
-it asks when it starts. Which ones are open lives in a file in the volume, so
+Each one is its own `claude --resume <id> --remote-control=<title>`, kept
+running by the same supervisor as Remote Control, with a console of its own for
+anything it asks when it starts. The title is the one the page shows: without
+a name, the app titles the session after the last message in its history and
+then after each new prompt, so a conversation opened again read as a new one
+there. Which ones are open lives in a file in the volume, so
 whatever was open when the box stopped opens again when it starts. One ends
 when the page closes it, or when its process exits cleanly, which is what /exit
 in the app does.
@@ -15,11 +18,26 @@ from __future__ import annotations
 
 import json
 import threading
+import unicodedata
 from pathlib import Path
 
 from .conversations import CONVERSATION_ID, Conversation, Index
 from .sessions import _write_private
 from .supervisor import Console, RemoteControl
+
+
+def _remote_control(title: str) -> str:
+    """The flag that names the session in the app after *title*, or leaves it to the app if there's none.
+
+    With "=", one argument: a title that begins with "-" can't be read as an
+    option. No control or formatting characters, as Claude Code cleans names
+    itself: a NUL would stop claude starting at all, an escape would reach the
+    console, and a direction override would garble it. Anything else stays,
+    even a character this Python doesn't know yet, such as a new emoji.
+    """
+    name = "".join(character for character in title
+                   if unicodedata.category(character) not in ("Cc", "Cf", "Cs")).strip()
+    return f"--remote-control={name}" if name else "--remote-control"
 
 
 class Resumed:
@@ -87,7 +105,7 @@ class Resumed:
             claude=self.claude,
             owner_file=self.owner_file,
             base_env=self.base_env,
-            command=["--resume", conversation.id, "--remote-control"],
+            command=["--resume", conversation.id, _remote_control(conversation.title)],
             name="the conversation",
             questions=False,
         )

@@ -163,6 +163,43 @@ def test_resumes_where_it_began_inside_home(box):
     assert box.resumes() == [f"resume {A} {folder}"]
 
 
+HI = {"type": "user", "timestamp": "2026-11-20T03:04:05Z", "message": {"role": "user", "content": "hi"}}
+
+
+def _renamed(title: str) -> dict:
+    return {"type": "custom-title", "customTitle": title, "sessionId": A}
+
+
+@pytest.mark.parametrize(("entries", "name"), [
+    ([HI], "hi"),
+    # The person's own name wins, as on the page.
+    ([HI, _renamed("Unraid provider")], "Unraid provider"),
+    # Still one argument, never an option of its own.
+    ([HI, _renamed("--help me")], "--help me"),
+    # Nothing that can't be printed: a NUL would stop claude starting, an escape reaches the console.
+    ([HI, _renamed("a\x00b\x1b[31mc")], "ab[31mc"),
+    ([HI, _renamed("\x07")], None),
+    # A direction override goes too; a private-use character, which Claude Code keeps, stays.
+    ([HI, _renamed("\u202ex\ue000")], "x\ue000"),
+    # What's left once they're gone is trimmed: no name that starts with a space.
+    ([HI, _renamed("\x07 x")], "x"),
+    # Untitled: the app names it.
+    ([{"type": "assistant", "timestamp": "2026-11-20T03:04:05Z", "message": {"role": "assistant", "content": "x"}}],
+     None),
+])
+def test_it_is_named_in_the_app_after_its_title(box, tmp_path, monkeypatch, entries, name):
+    """The app session takes the page's title, so a reopened conversation isn't named after its newest prompt."""
+    names = tmp_path / "names"
+    monkeypatch.setenv("FAKE_CLAUDE_NAMES", str(names))
+    folder = box.home / ".claude/projects/-home-opsbox-workspace"
+    folder.mkdir(parents=True)
+    (folder / f"{A}.jsonl").write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+    resumed = box.make()
+    resumed.open(resumed.index.get(A))
+    until(lambda: names.exists() and names.read_text())
+    assert [json.loads(line) for line in names.read_text().splitlines()] == [name]
+
+
 @pytest.mark.parametrize("where", ["outside", "missing", "link", "relative"])
 def test_anywhere_else_resumes_in_the_workspace(box, tmp_path, where):
     """A folder outside home, gone, a link out of home, or relative: the workspace instead."""
