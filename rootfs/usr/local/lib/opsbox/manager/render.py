@@ -413,7 +413,8 @@ def _conversations(ctx: dict) -> str:
             + (_conversation_lists(listed, _codex_conversation_row, lambda r: r["state"] != "notLoaded", ctx,
                                    none_open="None open.")
                if listed is not None else
-               '<p class="empty">Codex\u2019s conversations show here while Codex Remote Control is running.</p>')
+               # Marked, so the page keeps Codex's console tabs for when they're listed again.
+               '<p class="empty" data-codex-unlisted>Codex\u2019s conversations show here while Codex Remote Control is running.</p>')
         )))
     tabs = ""
     if len(panes) > 1:

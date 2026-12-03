@@ -271,11 +271,14 @@ class Threads:
             raise Unavailable from None
         return connection
 
-    def list(self) -> list[Thread] | None:
-        """Codex's conversations, most recently active first; None while the daemon isn't there."""
+    def list(self, *, fresh: bool = False) -> list[Thread] | None:
+        """Codex's conversations, most recently active first; None while the daemon isn't there.
+
+        *fresh* asks the daemon now, rather than taking a listing up to CACHE_SECONDS old.
+        """
         with self._lock:
             now = time.monotonic()
-            if self._cached is not None and now - self._cached[0] < CACHE_SECONDS:
+            if not fresh and self._cached is not None and now - self._cached[0] < CACHE_SECONDS:
                 return self._cached[1]
             threads = None
             try:
@@ -300,9 +303,9 @@ class Threads:
             self._listed = {thread.id for thread in threads} if threads is not None else set()
             return threads
 
-    def find(self, thread_id: str) -> Thread | None:
+    def find(self, thread_id: str, *, fresh: bool = False) -> Thread | None:
         """The listed thread with this id; None if Codex doesn't list it, or its daemon isn't there."""
-        for thread in self.list() or []:
+        for thread in self.list(fresh=fresh) or []:
             if thread.id == thread_id:
                 return thread
         return None

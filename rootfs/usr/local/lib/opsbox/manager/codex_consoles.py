@@ -25,8 +25,10 @@ from .shell import Shell
 
 def command(binary: str, thread_id: str) -> list[str]:
     """Codex's terminal UI for one conversation, attached to the Remote Control daemon."""
-    # `unix://` alone is the daemon's socket under CODEX_HOME, and with it Codex
-    # never starts an app server of its own: if the daemon isn't there, it stops.
+    # `unix://` alone is the daemon's socket under CODEX_HOME. With it Codex
+    # stops if the socket isn't there. If it is but the daemon doesn't answer,
+    # Codex asks, and offers to run without it, which the page's opening check
+    # makes unlikely: see web.py.
     # Inline rather than full screen, so what it printed stays in the terminal's
     # scrollback, to scroll back through and to copy, as Claude Code's does.
     return [binary, "resume", "--remote", "unix://", "--no-alt-screen", thread_id]
@@ -60,6 +62,12 @@ class CodexConsoles:
     def open(self, owner: str, thread: Thread, cols: int, rows: int) -> Shell:
         """This browser's console for this conversation: the one it has, or a new one."""
         key = (owner, thread.id)
+        settings = {**self.base_env, **os.environ, **read_env_file(self.env_file)}
+        env = {**codex.env(self.home, settings), "TERM": "xterm-256color", "COLORTERM": "truecolor"}
+        # In the conversation's own folder: anywhere else, Codex first asks which
+        # of the two to use. Looked at before the lock: a folder on a mount that
+        # has stopped answering would otherwise hold up every console.
+        cwd = thread.cwd if thread.cwd and os.path.isdir(thread.cwd) else self.workdir
         with self._lock:
             current = self._consoles.get(key)
             if current is not None and current.running():
@@ -67,11 +75,6 @@ class CodexConsoles:
             self._drop_ended()
             if len(self._consoles) >= self.limit:
                 raise Refused("Too many Codex consoles are open on the box. Close a tab first.")
-            settings = {**self.base_env, **os.environ, **read_env_file(self.env_file)}
-            env = {**codex.env(self.home, settings), "TERM": "xterm-256color", "COLORTERM": "truecolor"}
-            # In the conversation's own folder: anywhere else, Codex first asks
-            # which of the two to use.
-            cwd = thread.cwd if thread.cwd and os.path.isdir(thread.cwd) else self.workdir
             console = Shell(command(self.binary, thread.id), env=env, cwd=cwd, cols=cols, rows=rows)
             try:
                 # A session may have deleted the workspace since the box started.

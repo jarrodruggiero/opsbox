@@ -577,6 +577,9 @@
   // tab's console: being opened, or ended.
   var codexStatus = {};
   var codexConsoles = {};
+  // Codex tabs saved before a reload while Codex's list couldn't be had: kept
+  // for when it can, rather than forgotten.
+  var keptTabs = [];
   var titles = {};
   var strip = document.querySelector('#console [role="tablist"]');
   var frame = document.querySelector("#console .termframe");
@@ -799,6 +802,9 @@
       Object.keys(terminals).forEach(function (name) {
         if (document.hidden) {
           terminals[name].disconnect();
+        } else if (name === active && codexConversationOf(name)) {
+          // Opened first: it may have been closed while nobody was looking.
+          if (!codexConsoles[name].ended) { openCodexConsole(name); }
         } else if (name === active && !(name === "shell" && (shellEnded || shellOpening))) {
           terminals[name].connect();
         }
@@ -844,7 +850,7 @@
   }
 
   function rememberConversationTabs() {
-    remember("opsbox-console-conversations", JSON.stringify(names.filter(isConversationTab)));
+    remember("opsbox-console-conversations", JSON.stringify(names.filter(isConversationTab).concat(keptTabs)));
   }
 
   function addConversationTab(name, title) {
@@ -944,8 +950,14 @@
     var open = openConversations();
     var saved;
     try { saved = JSON.parse(remembered("opsbox-console-conversations") || "[]"); } catch (err) { saved = []; }
+    var codexUnlisted = Boolean(document.querySelector("[data-codex-unlisted]"));
     (Array.isArray(saved) ? saved : []).forEach(function (name) {
-      if (typeof name === "string" && has(open, name)) { addConversationTab(name, open[name]); }
+      if (typeof name !== "string") { return; }
+      if (has(open, name)) {
+        addConversationTab(name, open[name]);
+      } else if (codexUnlisted && codexConversationOf(name) && keptTabs.indexOf(name) < 0) {
+        keptTabs.push(name);
+      }
     });
     rememberConversationTabs();
     var last = remembered("opsbox-console-tab");
@@ -965,8 +977,11 @@
       id: codexConversationOf(name), cols: current.term.cols, rows: current.term.rows
     }).then(function (response) {
       state.opening = false;
-      // Its tab was closed meanwhile.
-      if (terminals[name] !== current) { return; }
+      // Its tab was closed meanwhile, before there was a console to close.
+      if (terminals[name] !== current) {
+        if (response.ok) { post("/codex/conversations/console/close", { id: codexConversationOf(name) }).catch(function () {}); }
+        return;
+      }
       if (response.ok) {
         if (active === name && !document.hidden) { current.connect(); }
       } else {

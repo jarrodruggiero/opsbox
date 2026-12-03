@@ -649,10 +649,12 @@
           expanded: byId("conversations-toggle").getAttribute("aria-expanded")
         };
         sessionStorage.setItem("conversations-probe-reloaded", JSON.stringify(report));
-        // A tab kept for a conversation since closed, and something that isn't an id at all.
+        // Tabs kept for conversations since closed, Claude Code's and Codex's (which
+        // Codex is listing without), and something that isn't an id at all.
         var kept = JSON.parse(localStorage.getItem("opsbox-console-conversations"));
         localStorage.setItem("opsbox-console-conversations",
-          JSON.stringify(kept.concat(["conversation:2d8b8c50-3e4f-4071-8c1d-2e3f4a5b6c7d", 7, "__proto__"])));
+          JSON.stringify(kept.concat(["conversation:2d8b8c50-3e4f-4071-8c1d-2e3f4a5b6c7d",
+                                      "codex-conversation:01a23725-8241-7223-a1c4-0eddf6b618ff", 7, "__proto__"])));
         location.reload();
       }, pause: 5000 }
     ];
@@ -677,6 +679,22 @@
       var area = document.activeElement;
       return area && area.classList.contains("xterm-helper-textarea") ? area.closest(".termframe > .terminal").id : area.id;
     };
+    var before = sessionStorage.getItem("codex-tabs-probe-reloaded");
+    if (before) {
+      // Reloaded while Codex Remote Control isn't listing its conversations.
+      return [
+        { run: function () {
+          Object.assign(report, JSON.parse(before));
+          report.unlisted = { tabs: tabsNow().map(function (tab) { return tab.label; }),
+                              remembered: JSON.parse(localStorage.getItem("opsbox-console-conversations")) };
+          // A Claude Code tab added, which saves the tabs again.
+          document.querySelectorAll("#conversations [data-console]")[1].click();
+        }, pause: 600 },
+        { run: function () {
+          report.unlistedSaved = JSON.parse(localStorage.getItem("opsbox-console-conversations"));
+        } }
+      ];
+    }
     var pane = "#pane-codex-conversation-" + codexRows()[0].dataset.codexConsole;
     return [
       { run: function () { codexRows()[0].click(); }, pause: 600 },
@@ -688,8 +706,13 @@
       } },
       { run: function () { typeInto(pane, "\r"); }, pause: 800 },
       { run: function () { typeInto(pane, "w"); } },
-      { run: function () { codexRows()[1].click(); }, pause: 600 },
+      // The page in the background and back: the box may have closed it meanwhile.
+      { run: function () { setHidden(true); } },
+      { run: function () { setHidden(false); }, pause: 600 },
+      // Closed while the box is still opening it. In one step, as the browser's
+      // clock stands still while a request is unanswered.
       { run: function () {
+        codexRows()[1].click();
         report.second = tabsNow();
         document.querySelector("#console .panelhead > .actions:not([hidden]) button").click();
       }, pause: 300 },
@@ -702,7 +725,10 @@
       }, pause: 600 },
       { run: function () {
         report.endedElsewhere = { tabs: tabsNow().map(function (tab) { return tab.label; }), focused: focusedPane() };
-      } }
+        sessionStorage.setItem("codex-tabs-probe-reloaded", JSON.stringify(report));
+        // The server's page after this is the one rendered with Codex not running.
+        fetch("/files", { method: "POST", body: "" }).then(function () { location.reload(); });
+      }, pause: 5000 }
     ];
   }
 

@@ -224,3 +224,13 @@ def test_finds_only_a_thread_codex_lists(home, daemon) -> None:
 
 def test_finds_nothing_without_a_daemon(home) -> None:
     assert Threads(home).find(A) is None
+
+
+def test_a_fresh_find_asks_the_daemon_now(home, daemon) -> None:
+    """A console is opened only for a daemon that answers now: a listing seconds old says nothing about that."""
+    daemon.threads = [thread(A, name="Fix the alert")]
+    threads = Threads(home)
+    assert threads.find(A) is not None
+    daemon.stop()
+    assert threads.find(A) is not None
+    assert threads.find(A, fresh=True) is None
