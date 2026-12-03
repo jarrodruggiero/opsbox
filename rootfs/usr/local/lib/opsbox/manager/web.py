@@ -1155,12 +1155,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif path == "/codex/conversations/console/open":
             size = self._size(form)
             if size:
-                # Only a conversation Codex lists ever reaches its command line.
-                thread = manager.codex_threads.find(form.get("id", "")) if manager.codex_threads else None
+                # Only a conversation Codex lists ever reaches its command line,
+                # and the daemon is asked now: a daemon gone since the last listing
+                # leaves Codex offering to run the conversation without it, beside
+                # the app's copy.
+                thread = manager.codex_threads.find(form.get("id", ""), fresh=True) if manager.codex_threads else None
                 if thread is None or manager.codex_consoles is None:
                     self._refuse(409, "That conversation isn't on this box, or Codex Remote Control isn't running.")
                 else:
-                    manager.codex_consoles.open(session_id(session), thread, *size)
+                    owner = session_id(session)
+                    manager.codex_consoles.open(owner, thread, *size)
+                    # Signed out while it started: its sign-out found nothing to close.
+                    if not manager.valid_session(session):
+                        manager.codex_consoles.close(owner, thread.id)
                     self._no_content()
         elif path == "/codex/conversations/console/close":
             if manager.codex_consoles is not None:

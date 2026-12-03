@@ -543,13 +543,94 @@ def test_codex_consoles_are_not_on_a_claude_box(box):
     from types import SimpleNamespace
 
     from opsbox.manager.codex_threads import Thread
-    box.manager.codex_threads = SimpleNamespace(list=lambda: [Thread(
-        id="01a23725-8241-7223-a1c4-0eddf6b61851", title="", cwd=None, last_active=0.0, state="active", activity="working")])
+    thread = Thread(id="01a23725-8241-7223-a1c4-0eddf6b61851", title="", cwd=None, last_active=0.0,
+                    state="active", activity="working")
+    box.manager.codex_threads = SimpleNamespace(list=lambda **_: [thread], find=lambda *_, **__: thread)
     browser = Browser(box.port)
     assert sign_in(browser).status == 303
-    token, thread_id = browser.csrf(), "01a23725-8241-7223-a1c4-0eddf6b61851"
+    token, thread_id = browser.csrf(), thread.id
+    # A console of this browser's own, so that only the gate keeps it out.
+    box.manager.codex_consoles = SimpleNamespace(get=lambda owner, wanted: object(), close=lambda *_: None)
     for path in ("/codex/conversations/console/open", "/codex/conversations/console/close",
                  "/codex/conversations/input", "/codex/conversations/resize"):
         assert browser.post(path, {"csrf": token, "id": thread_id, "cols": "80", "rows": "24"}).status == 404, path
     assert browser.get(f"/codex/conversations/console?id={thread_id}").status == 404
     assert json.loads(browser.get("/api/status").body)["codexConversations"] == {}
+
+
+def codex_consoles_box(box, tmp_path):
+    """A signed-in browser on a Codex box, a daemon listing one conversation, and consoles that run the fake codex."""
+    from opsbox.manager import keys
+    from opsbox.manager.codex_consoles import CodexConsoles
+    browser = Browser(box.port)
+    assert choose(browser, "codex").status == 303
+    assert sign_into_codex(browser).status == 303
+    listed = "01a23725-8241-7223-a1c4-0eddf6b61850"
+    daemon = FakeDaemon(box.manager.codex_home, [codex_thread(listed, name="Fix the alert", state="idle")])
+    consoles = CodexConsoles(home=box.manager.codex_home, workdir=str(box.home / "workspace"),
+                             env_file=keys.env_path(), binary=str(tmp_path / "codex"))
+    box.manager.codex_threads = codex_threads.Threads(box.manager.codex_home)
+    box.manager.codex_consoles = consoles
+    return browser, daemon, consoles, listed
+
+
+def open_console(browser, thread_id):
+    return browser.post("/codex/conversations/console/open",
+                        {"csrf": browser.csrf(), "id": thread_id, "cols": "80", "rows": "24"})
+
+
+def test_a_codex_console_needs_the_daemon_there_now(provider_box, tmp_path):
+    """Listed a moment ago isn't enough: a daemon gone since leaves Codex offering to run without it."""
+    browser, daemon, consoles, listed = codex_consoles_box(provider_box, tmp_path)
+    try:
+        assert json.loads(browser.get("/api/status").body)["codexConversations"] == {listed: {"activity": "ready"}}
+        daemon.stop()
+        assert open_console(browser, listed).status == 409
+        assert consoles.get(session_id(browser.cookies[web.SESSION_COOKIE]), listed) is None
+    finally:
+        consoles.close_all()
+        daemon.stop()
+
+
+def test_a_codex_console_opened_as_its_browser_is_signed_out_is_closed(provider_box, tmp_path):
+    """The sign-out's close came first and found nothing: the open closes what it started."""
+    browser, daemon, consoles, listed = codex_consoles_box(provider_box, tmp_path)
+    started = []
+    real_open = consoles.open
+
+    def open_during_a_sign_out(owner, thread, cols, rows):
+        provider_box.manager.sessions.revoke_all()
+        started.append(real_open(owner, thread, cols, rows))
+        return started[-1]
+
+    consoles.open = open_during_a_sign_out
+    try:
+        assert open_console(browser, listed).status == 204
+        assert consoles.get(session_id(browser.cookies[web.SESSION_COOKIE]), listed) is None
+        deadline = time.monotonic() + 5
+        while started[0].running() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not started[0].running()
+    finally:
+        consoles.close_all()
+        daemon.stop()
+
+
+@pytest.mark.parametrize("path", ["/browsers/signout-all", "/codex/signout"])
+def test_signing_out_closes_codex_consoles(provider_box, tmp_path, path):
+    """Every browser's, as with shells."""
+    browser, daemon, consoles, listed = codex_consoles_box(provider_box, tmp_path)
+    try:
+        assert open_console(browser, listed).status == 204
+        owner = session_id(browser.cookies[web.SESSION_COOKIE])
+        console = consoles.get(owner, listed)
+        assert console is not None
+        assert browser.post(path, {"csrf": browser.csrf()}).status == 303
+        assert consoles.get(owner, listed) is None
+        deadline = time.monotonic() + 5
+        while console.running() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not console.running()
+    finally:
+        consoles.close_all()
+        daemon.stop()

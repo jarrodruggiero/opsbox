@@ -27,7 +27,6 @@ from .conversations import CONVERSATION_ID, Conversation, Index
 from .sessions import _write_private
 from .supervisor import Console, RemoteControl
 
-
 # What Claude Code says a session is doing, from the file it keeps for each
 # process, ~/.claude/sessions/<pid>.json: working on a turn, ready for the
 # next prompt, waiting for an answer (a permission prompt, say), or running a

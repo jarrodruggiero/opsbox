@@ -99,12 +99,15 @@ remembers that, and the tab, in this browser.
   conversation to Codex's archive, where it's kept.
 - **Codex consoles:** Console on any Codex conversation adds a tab running
   Codex's own terminal, attached to the Remote Control daemon
-  (`codex resume <id> --remote unix://`). It's the same conversation the
-  ChatGPT app shows, and opening one at rest loads it there. Each browser
-  gets its own. Close tab ends it, and Codex keeps the conversation. One
-  that has ended, by `/exit` or after an hour unviewed, opens again with
-  Enter. The tab's mark shows ◐ working, ● ready, ? waiting for you, or
-  ! stopped by an error.
+  (`codex resume --remote unix:// --no-alt-screen <id>`). It's the same
+  conversation the ChatGPT app shows, and opening one at rest loads it there.
+  Each browser gets its own. Close tab ends it, and Codex keeps the
+  conversation. One nobody has viewed for an hour is closed, and a new one
+  opens when its tab is next shown. After `/exit`, Enter opens it again. The
+  tab's mark shows ◐ working, ● ready, ? waiting for you, or ! stopped by an
+  error. If Codex says it can't use the background server, close the tab
+  rather than run without it: that would be a second copy of the
+  conversation beside the app's.
 
 **After a long outage.** Restarted within four hours, Remote Control reconnects
 its own sessions. After that it starts afresh, and they drop out of the app. So

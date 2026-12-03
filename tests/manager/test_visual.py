@@ -337,6 +337,9 @@ def in_a_real_browser(ctx: dict, *, drive: str = "", after_upload: dict | None =
     # A conversation whose console the server ends: Claude Code's each time, Codex's the first time.
     ending = {row["id"] for row in ctx.get("conversations", {}).get("rows", []) if (row["held"] or {}).get("ends")}
     ending |= {row["id"] for row in (ctx.get("codex_conversations") or {}).get("rows", []) if row.get("ends")}
+    # A Codex conversation whose open is answered only once its close has come: its tab closed while it opened.
+    closed_while_opening = {row["id"]: threading.Event()
+                            for row in (ctx.get("codex_conversations") or {}).get("rows", []) if row.get("closed_while_opening")}
     seen: list[tuple[str, str, dict[str, str]]] = []
     fetched: set[str] = set()
 
@@ -390,6 +393,11 @@ def in_a_real_browser(ctx: dict, *, drive: str = "", after_upload: dict | None =
             seen.append(("POST", self.path, fields))
             if self.headers.get("X-Opsbox-Fetch") == "1":
                 fetched.add(self.path)
+            if fields.get("id") in closed_while_opening:
+                if self.path == "/codex/conversations/console/close":
+                    closed_while_opening[fields["id"]].set()
+                elif self.path == "/codex/conversations/console/open":
+                    closed_while_opening[fields["id"]].wait(10)
             refusal = None
             if "refused" in fields.get("path", ""):
                 refusal = "That's where the manager keeps its own files."
@@ -580,10 +588,13 @@ def test_codex_conversation_tabs() -> None:
     ctx = copy.deepcopy(STATES["both-providers"])
     first, second = ctx["codex_conversations"]["rows"][:2]
     first.update(activity="working", ends=True)
-    second["activity"] = "error"
+    second.update(activity="error", closed_while_opening=True)
     claude = ctx["conversations"]["rows"][0]
     claude["held"]["ends"] = True
-    report, requests, _ = in_a_real_browser(ctx, drive="codex-tabs")
+    # Then reloaded while Codex Remote Control isn't running: its conversations aren't listed.
+    unlisted = copy.deepcopy(ctx)
+    unlisted["codex_conversations"] = None
+    report, requests, _ = in_a_real_browser(ctx, drive="codex-tabs", after_upload=unlisted)
     assert report["violations"] == []
 
     assert report["opened"]["tabs"] == [{
@@ -596,7 +607,9 @@ def test_codex_conversation_tabs() -> None:
     posted = [(path, fields) for method, path, fields in requests if method == "POST" and path.startswith("/codex/conversations/")]
     opens = [fields for path, fields in posted if path == "/codex/conversations/console/open"]
     # Opened, and opened again by Enter once the server had ended it; the key typed while ended went nowhere.
-    assert [fields["id"] for fields in opens[:2]] == [first["id"], first["id"]]
+    # Opened again when the page came back from the background, in case the box had closed it meanwhile.
+    # Then the second, and nothing more: not after the reload further on either.
+    assert [fields["id"] for fields in opens] == [first["id"]] * 3 + [second["id"]]
     assert all(int(fields["cols"]) > 0 and int(fields["rows"]) > 0 for fields in opens)
     typed = [fields["data"] for path, fields in posted if path == "/codex/conversations/input" and fields["id"] == first["id"]]
     assert typed == ["w"]
@@ -606,12 +619,19 @@ def test_codex_conversation_tabs() -> None:
     # The second: stopped by an error, and its mark says so.
     assert report["second"][1]["iconClass"] == "activity activity-error" and report["second"][1]["icon"] == "!"
     assert report["second"][1]["tooltip"] == f"{second['title']} \u2014 Stopped by an error"
-    # Close tab ends its console on the box, and focus goes back to a terminal.
-    assert [fields["id"] for path, fields in posted if path == "/codex/conversations/console/close"] == [second["id"]]
+    # Close tab ends its console on the box, and focus goes back to a terminal. Closed while the box was
+    # still opening it, so the close found nothing: the page closes it again once it's open.
+    assert [fields["id"] for path, fields in posted if path == "/codex/conversations/console/close"] == [second["id"]] * 2
     assert report["afterClose"] == {"tabs": [first["title"]], "focused": "pane-rc",
                                     "remembered": [f"codex-conversation:{first['id']}"]}
     # A Claude Code conversation ended in the app: its tab goes, and focus stays in the field being typed in.
     assert report["endedElsewhere"] == {"tabs": [first["title"]], "focused": "file-path"}
+
+    # Reloaded while Codex isn't listing: no tab for a conversation that can't be checked,
+    # but the page keeps its name, through a save, for when Codex is back.
+    assert report["unlisted"] == {"tabs": [], "remembered": [f"codex-conversation:{first['id']}"]}
+    other = [row for row in ctx["conversations"]["rows"] if row["held"]][1]
+    assert report["unlistedSaved"] == [f"conversation:{other['id']}", f"codex-conversation:{first['id']}"]
 
 
 def upload_page() -> dict:
