@@ -315,6 +315,16 @@ def test_file_sizes(size: int, text: str) -> None:
     assert render.size_text(size) == text
 
 
+def test_a_setting_saved_before_it_was_refused_says_it_is_not_applied() -> None:
+    page = render.page(ctx(env=[{"name": "EDITOR", "hidden": False, "value": "vim", "refused": "Set it elsewhere."},
+                                {"name": "TZ", "hidden": False, "value": "UTC"}]))
+    section = page[page.index('id="environment"'):]
+    editor = section[section.index(">EDITOR<"):section.index(">TZ<")]
+    assert '<div class="rowmeta refused"><span aria-hidden="true">!</span> Not applied. Set it elsewhere.</div>' in editor
+    assert 'action="/env/remove"' in editor
+    assert "Not applied" not in section[section.index(">TZ<"):]
+
+
 def test_every_value_is_escaped() -> None:
     """Text and attributes alike: a path, a name, a value or a label can't become markup."""
     bad = '"><script>x</script>'
@@ -324,14 +334,22 @@ def test_every_value_is_escaped() -> None:
         rc={**ctx()["rc"], "state": "asking", "question": bad},
         ssh={"set": True, "public": bad, "fingerprint": bad},
         files=[{"path": bad, "size": 1, "uploaded": 1}],
-        env=[{"name": bad, "hidden": False, "value": bad}],
+        env=[{"name": bad, "hidden": False, "value": bad, "refused": bad}],
         browsers=[{"id": bad, "label": bad, "created": 1, "expires": 1, "current": False}],
+        mode="both", codex_rc={"state": "running"}, codex_signed_in=True,
+        conversations={"rows": [{"id": bad, "title": bad, "last_prompt": bad, "folder": bad, "last_active": 1,
+                                 "held": {"state": "running"}},
+                                {"id": bad, "title": bad, "last_prompt": bad, "folder": bad, "last_active": 1,
+                                 "held": None}], "more": 0},
+        codex_conversations={"rows": [{"id": bad, "title": bad, "folder": bad, "last_active": 1, "state": "idle"},
+                                      {"id": bad, "title": bad, "folder": bad, "last_active": 1, "state": bad}],
+                             "more": 0},
     ))
     assert "<script>x" not in page
     assert '" onmouseover' not in page
     assert page.count("&lt;script&gt;") >= 10
     # Stray quotes can't close an attribute either: the only tags are ours.
-    assert not re.search(r'<(?!/?(?:html|head|meta|title|link|body|header|a|svg|path|span|main|div|section|h1|h2|p|form|input|button|ul|li|code|label|dialog|ol|noscript|script)\b)', page.split("<!doctype html>")[1])
+    assert not re.search(r'<(?!/?(?:html|head|meta|title|link|body|header|a|svg|path|span|main|div|section|h1|h2|p|form|input|button|ul|li|code|label|dialog|ol|noscript|script|details|summary)\b)', page.split("<!doctype html>")[1])
 
 
 def test_no_inline_script_or_style() -> None:
@@ -378,4 +396,86 @@ def test_conversations_show_what_and_where_and_the_actions_that_fit() -> None:
 
 def test_no_conversations_says_so() -> None:
     page = render.page(ctx(conversations={"rows": [], "more": 0}))
-    assert "No conversations yet." in page and "Show all" not in page
+    assert "No conversations yet." in page and "Show all" not in page and "<details" not in page
+
+
+def conversation(conversation_id: str, title: str, *, held=None, last_prompt=None, when=1762400000) -> dict:
+    return {"id": conversation_id, "title": title, "last_prompt": last_prompt, "folder": "~/workspace",
+            "last_active": when, "held": held}
+
+
+def test_open_conversations_come_first_and_past_ones_wait_behind_a_disclosure() -> None:
+    """Held ones are listed; the rest, newer or not, are under Show past conversations, counted with the unlisted."""
+    page = render.page(ctx(conversations={"rows": [
+        conversation(CLOSED, "Newest, not open", when=1762500000),
+        conversation(HELD, "Held one", held={"state": "running"}),
+    ], "more": 3}))
+    section = page[page.index('id="conversations"'):page.index('id="files"')]
+    assert "<h2><button" in section and ">Manage active conversations</button></h2>" in section
+    assert 'aria-expanded="true" aria-controls="conversations-body"' in section and 'id="conversations-body"' in section
+    opened, past = section.split('<details class="past">')
+    assert f'data-conversation="{HELD}"' in opened and f'data-conversation="{CLOSED}"' not in opened
+    assert "<summary>Show past conversations (4)</summary>" in past and f'data-conversation="{CLOSED}"' in past
+    assert 'Show all (3 more)' in past
+    # Every listed one open, and more not listed: Show all is still there.
+    page = render.page(ctx(conversations={"rows": [conversation(HELD, "Held", held={"state": "running"})], "more": 5}))
+    assert "<summary>Show past conversations (5)</summary>" in page and "Show all (5 more)" in page
+    # After Show all, the past ones are what was asked for: not folded away.
+    assert '<details class="past" open>' in render.page(ctx(conversations_all=True))
+    # Nothing held: it says so, and the past ones are still there.
+    page = render.page(ctx(conversations={"rows": [conversation(CLOSED, "Not open")], "more": 0}))
+    assert "None open." in page and "<summary>Show past conversations (1)</summary>" in page
+    assert "Show all" not in page
+
+
+def test_a_conversation_shows_its_last_prompt_when_there_is_one() -> None:
+    page = render.page(ctx(conversations={"rows": [
+        conversation(HELD, "Build the alert", held={"state": "running"}, last_prompt="and the runbook"),
+        conversation(CLOSED, "Only one prompt"),
+    ], "more": 0}))
+    held = page[page.index(f'data-conversation="{HELD}"'):page.index(f'data-conversation="{CLOSED}"')]
+    closed = page[page.index(f'data-conversation="{CLOSED}"'):]
+    assert '<div class="rowmeta lastprompt">Last: and the runbook</div>' in held
+    assert "lastprompt" not in closed[:closed.index("</li>")]
+
+
+CODEX_A = "01a23725-8241-7223-a1c4-0eddf6b61851"
+CODEX_B = "01a23725-8241-7223-a1c4-0eddf6b61852"
+
+
+def test_both_providers_get_a_tab_each() -> None:
+    """Claude's tab first and shown; Codex's tab and pane, its open ones with a state, every one with Archive."""
+    page = render.page(ctx(mode="both", codex_rc={"state": "running"}, codex_signed_in=True, codex_conversations={
+        "rows": [{"id": CODEX_A, "title": "Fix the alert", "folder": "~/workspace", "last_active": 1762400000, "state": "active"},
+                 {"id": CODEX_B, "title": "", "folder": "", "last_active": 1762300000, "state": "notLoaded"}],
+        "more": 0}))
+    section = page[page.index('id="conversations"'):page.index('id="files"')]
+    assert ('<div class="tabs" role="tablist" aria-label="Conversations">'
+            '<button type="button" role="tab" class="tab" id="conversations-tab-claude" data-conversations-tab="claude"'
+            ' aria-selected="true" aria-controls="conversations-claude">Claude Code</button>'
+            '<button type="button" role="tab" class="tab" id="conversations-tab-codex" data-conversations-tab="codex"'
+            ' aria-selected="false" aria-controls="conversations-codex">Codex</button></div>') in section
+    assert '<div id="conversations-claude" role="tabpanel" aria-labelledby="conversations-tab-claude">' in section
+    codex = section[section.index('<div id="conversations-codex" role="tabpanel" aria-labelledby="conversations-tab-codex" hidden>'):]
+    opened, past = codex.split('<details class="past">')
+    assert f'data-codex-conversation="{CODEX_A}"' in opened and ">Working<" in opened and "Fix the alert" in opened
+    assert f'data-codex-conversation="{CODEX_B}"' in past and "Untitled" in past and 'class="status' not in past
+    for part in (opened, past):
+        assert 'action="/codex/conversations/archive"' in part and "Codex keeps it in its archive" in part
+    # The console tab's script must not take these for its own tabs.
+    assert "data-tab=" not in section
+
+
+def test_a_conversation_with_no_time_shows_none() -> None:
+    """Not 1 Jan 1970: a Codex conversation whose time the daemon couldn't give."""
+    page = render.page(ctx(mode="codex", codex_rc={"state": "running"}, codex_signed_in=True, codex_conversations={
+        "rows": [{"id": CODEX_A, "title": "No time", "folder": "~/workspace", "last_active": 0.0, "state": "idle"}],
+        "more": 0}))
+    assert '<div class="rowmeta">~/workspace</div>' in page and "1970" not in page
+
+
+def test_codex_conversations_say_when_they_cannot_be_listed() -> None:
+    page = render.page(ctx(mode="codex", codex_rc={"state": "stopped"}, codex_signed_in=True, codex_conversations=None))
+    section = page[page.index('id="conversations"'):page.index('id="files"')]
+    assert "while Codex Remote Control is running" in section
+    assert 'role="tablist"' not in section and 'id="conversation-frame"' not in section

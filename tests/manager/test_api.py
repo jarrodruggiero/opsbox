@@ -93,11 +93,13 @@ def test_forwarded_https_requires_the_configured_proxy_peer():
     headers["X-Forwarded-Proto"] = "https"
     request = SimpleNamespace(
         client_address=("192.0.2.10", 1234), headers=headers,
-        manager=SimpleNamespace(config=SimpleNamespace(api_trusted_tls_proxy=ipaddress.ip_address("192.0.2.20"))),
+        manager=SimpleNamespace(config=SimpleNamespace(api_trusted_tls_proxies=frozenset(
+            {ipaddress.ip_address("192.0.2.20"), ipaddress.ip_address("192.0.2.21")}))),
     )
     assert not _secure_transport(request)
-    request.client_address = ("192.0.2.20", 1234)
-    assert _secure_transport(request)
+    for proxy in ("192.0.2.20", "192.0.2.21"):
+        request.client_address = (proxy, 1234)
+        assert _secure_transport(request)
     headers["X-Forwarded-Proto"] = "http"
     assert not _secure_transport(request)
     request.client_address = ("127.0.0.1", 1234)

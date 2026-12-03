@@ -88,6 +88,16 @@
     });
   }
 
+  var finishingCodexSignIn = false;
+  var codexFinish = document.querySelector('form[action="/signin/codex/finish"]');
+  if (codexFinish) {
+    codexFinish.addEventListener("submit", function (event) {
+      if (finishingCodexSignIn) { event.preventDefault(); }
+      finishingCodexSignIn = true;
+    });
+    window.addEventListener("pageshow", function () { finishingCodexSignIn = false; });
+  }
+
   /* ── small things ──────────────────────────────────────────────────────── */
 
   var faded = document.querySelector("[data-fades]");
@@ -533,8 +543,16 @@
   var active = names[0];
   var remoteStatus = {};
   var pairing = document.getElementById("pair-result");
+  var pairMessage = document.getElementById("pair-message");
   var shellEnded = false;
   var shellOpening = false;
+
+  function clearPairing() {
+    if (pairing && !pairing.hidden) {
+      pairing.hidden = true;
+      pairMessage.textContent = "";
+    }
+  }
 
   function openShell(replace) {
     if (shellOpening) { return; }
@@ -637,14 +655,20 @@
     document.getElementById("shell-restart").addEventListener("click", function () { openShell(true); });
     if (pairing) {
       var pairButton = document.getElementById("codex-pair");
+      document.getElementById("pair-dismiss").addEventListener("click", function () {
+        clearPairing();
+        (pairButton.disabled ? tabs.codex : pairButton).focus();
+      });
       pairButton.addEventListener("click", function () {
         pairButton.disabled = true;
-        pairing.textContent = "Creating a pairing code…";
         pairing.hidden = false;
+        pairMessage.textContent = "Creating a pairing code…";
         post("/codex/pair", {}).then(function (response) { return response.json(); }).then(function (reply) {
-          pairing.textContent = reply.code ? "Enter " + reply.code + " in the ChatGPT app to pair this box." : reply.error;
+          if (!pairing.hidden) {
+            pairMessage.textContent = reply.code ? "Enter " + reply.code + " in the ChatGPT app to pair this box." : reply.error;
+          }
         }).catch(function () {
-          pairing.textContent = "Couldn't create a pairing code.";
+          if (!pairing.hidden) { pairMessage.textContent = "Couldn't create a pairing code."; }
         }).finally(function () { pairButton.disabled = false; });
       });
     }
@@ -728,6 +752,68 @@
     });
   }
 
+  /* ── Manage active conversations: folded away, and a tab per provider ─── */
+
+  // Remembered in this browser only, so a reload after Open or Archive keeps
+  // them. Storage can be missing (a private window): then nothing is remembered.
+  function remembered(key) {
+    try { return window.localStorage.getItem(key); } catch (err) { return null; }
+  }
+  function remember(key, value) {
+    try { window.localStorage.setItem(key, value); } catch (err) { /* not remembered */ }
+  }
+
+  var conversationsToggle = document.getElementById("conversations-toggle");
+  var conversationsBody = document.getElementById("conversations-body");
+  var conversationsTabList = document.querySelector('#conversations [role="tablist"]');
+  function foldConversations(folded) {
+    conversationsToggle.setAttribute("aria-expanded", folded ? "false" : "true");
+    conversationsBody.hidden = folded;
+    // Folded, the tabs would switch panes no one can see.
+    if (conversationsTabList) { conversationsTabList.hidden = folded; }
+    // A folded box holds no stream, like a hidden tab.
+    if (folded) { hideConversation(); }
+  }
+  if (conversationsToggle && conversationsBody) {
+    foldConversations(remembered("opsbox-conversations-folded") === "1");
+    conversationsToggle.addEventListener("click", function () {
+      var fold = conversationsToggle.getAttribute("aria-expanded") === "true";
+      foldConversations(fold);
+      remember("opsbox-conversations-folded", fold ? "1" : "0");
+    });
+  }
+
+  // Not [data-tab]: those are the console's.
+  var conversationTabs = {};
+  document.querySelectorAll("[data-conversations-tab]").forEach(function (tab) {
+    conversationTabs[tab.dataset.conversationsTab] = tab;
+  });
+  var conversationTabNames = Object.keys(conversationTabs);
+  function showConversations(name) {
+    conversationTabNames.forEach(function (other) {
+      conversationTabs[other].setAttribute("aria-selected", other === name ? "true" : "false");
+      document.getElementById(conversationTabs[other].getAttribute("aria-controls")).hidden = other !== name;
+    });
+    if (name !== "claude") { hideConversation(); }
+    remember("opsbox-conversations-tab", name);
+  }
+  if (conversationTabNames.length) {
+    var lastTab = remembered("opsbox-conversations-tab");
+    if (Object.prototype.hasOwnProperty.call(conversationTabs, lastTab)) { showConversations(lastTab); }
+    conversationTabNames.forEach(function (name) {
+      conversationTabs[name].addEventListener("click", function () { showConversations(name); });
+      conversationTabs[name].addEventListener("keydown", function (event) {
+        var delta = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+        if (!delta) { return; }
+        event.preventDefault();
+        var count = conversationTabNames.length;
+        var next = conversationTabNames[(conversationTabNames.indexOf(name) + delta + count) % count];
+        showConversations(next);
+        conversationTabs[next].focus();
+      });
+    });
+  }
+
   // Each listed conversation's state. One opened or ended elsewhere (/exit in
   // the app, another browser) changes which buttons the row needs: a reload.
   function applyConversations(held) {
@@ -750,14 +836,15 @@
     var badge = document.getElementById("rc-status");
     var detail = document.getElementById("rc-detail");
     var state = remoteStatus[active];
-    badge.hidden = detail.hidden = active === "shell";
+    badge.hidden = active === "shell";
+    detail.hidden = active !== "rc";
     if (state) {
       badge.className = "status state-" + state.state;
       badge.querySelector(".symbol").textContent = state.symbol;
       badge.querySelector(".word").textContent = state.word;
-      detail.textContent = state.detail || "";
+      if (active === "rc") { detail.textContent = state.detail || ""; }
     }
-    if (pairing && active !== "codex") { pairing.hidden = true; }
+    if (active !== "codex") { clearPairing(); }
     var question = document.getElementById("rc-question");
     if (question) {
       if (remoteStatus.rc) {
@@ -783,7 +870,7 @@
         control.hidden = !control.dataset.show.split(" ").includes(remoteStatus[name].state);
       });
     });
-    if (pairing && status.codex.state !== "running") { pairing.hidden = true; pairing.textContent = ""; }
+    if (status.codex && status.codex.state !== "running") { clearPairing(); }
     showStatus();
     reconnect(status);
     // Only a status that lists them can say one changed: reloading on a status
@@ -802,13 +889,16 @@
   var polling = false;
 
   function refresh() {
-    if (!document.body.dataset.state || document.hidden || polling) { return; }
+    // Adding Codex invalidates the old Claude-only cookie before the finish
+    // response sets the new cookie. A status response must not cancel that navigation.
+    if (!document.body.dataset.state || document.hidden || polling || finishingCodexSignIn) { return; }
     polling = true;
     fetch("/api/status").then(function (response) {
+      if (finishingCodexSignIn) { return null; }
       if (response.status === 401) { location.reload(); return null; }
       return response.ok ? response.json() : null;
     }).then(function (status) {
-      if (status) { apply(status); }
+      if (status && !finishingCodexSignIn) { apply(status); }
     }).catch(function () {}).then(function () { polling = false; });
   }
 

@@ -38,7 +38,7 @@ def _secure_transport(request) -> bool:
     """Use the actual peer address before trusting a proxy's HTTPS indication."""
     peer = ipaddress.ip_address(request.client_address[0])
     return peer.is_loopback or (
-        peer == request.manager.config.api_trusted_tls_proxy
+        peer in request.manager.config.api_trusted_tls_proxies
         and request.headers.get_all("X-Forwarded-Proto") == ["https"]
     )
 
