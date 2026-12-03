@@ -49,11 +49,12 @@
   --accent-grad: linear-gradient(135deg, #115e59, #0f766e);
   --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
   /* A session's state, in Claude Code's hues; darker here to read on a light
-     tab (each over 4:1). */
+     tab, selected or not (each 4.5:1 or more). */
   --act-ready: #0a7a35;
-  --act-working: #b35400;
+  --act-working: #a34c00;
   --act-waiting: #3451d1;
   --act-shell: #c2186b;
+  --act-error: rgb(171 43 63);
   --wash: radial-gradient(1200px 460px at 18% -12%, color-mix(in srgb, var(--accent) 20%, transparent) 0%, transparent 68%);
 }
 
@@ -83,6 +84,7 @@
     --act-working: rgb(255 149 0);
     --act-waiting: rgb(95 135 255);
     --act-shell: rgb(253 93 177);
+    --act-error: rgb(255 107 128);
   }
 }
 
@@ -458,6 +460,8 @@ button.tab {
   border-radius: var(--radius-xs);
 }
 button.tab:hover { color: var(--text); }
+/* Inside the tab: the strip scrolls, so it clips anything drawn outside it. */
+button.tab:focus-visible { outline-offset: -2px; }
 button.tab[aria-selected="true"] { background: var(--panel-solid); color: var(--text); box-shadow: var(--shadow-sm); }
 /* The tabs fill the line beside the actions before they scroll, and on a
    phone take a line of their own above them. */
@@ -471,6 +475,7 @@ button.tab.conversation-tab { display: inline-flex; align-items: center; gap: 0.
 .activity-working { color: var(--act-working); animation: turning 1.6s linear infinite; }
 .activity-waiting { color: var(--act-waiting); }
 .activity-shell { color: var(--act-shell); font-family: var(--mono); }
+.activity-error { color: var(--act-error); font-weight: 700; }
 @keyframes turning { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .activity-working { animation: none; } }
 

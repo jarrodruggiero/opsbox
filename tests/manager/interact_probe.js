@@ -515,13 +515,23 @@
             codexShown: !byId("conversations-codex").hidden,
             claudeShown: !byId("conversations-claude").hidden,
             tabs: conversationTabs().map(function (tab) { return [tab.label, tab.selected]; }),
-            // Before the page's first poll, three seconds in.
+            // From the status the page asks for at once, not its poll three seconds in.
             icons: conversationTabs().map(function (tab) { return tab.icon; }),
             panes: shownPane(),
             remembered: JSON.parse(localStorage.getItem("opsbox-console-conversations"))
           };
           byId("conversations-toggle").click();
           report.unfolded = !byId("conversations-body").hidden;
+          // A Close asked about and dismissed, as Escape does: Paste's own OK,
+          // further on, must not carry it out.
+          document.querySelector('#conversations form[action="/conversations/close"] button').click();
+        } },
+        { run: function () {
+          report.confirmAsked = byId("confirm").open;
+          byId("confirm").requestClose();
+        } },
+        { run: function () {
+          report.confirmDismissed = !byId("confirm").open;
           byId("term-copy").click();
         } },
         { run: function () {
@@ -554,15 +564,30 @@
           document.activeElement.blur();
           touch(byId("pane-rc"), [100, 100], [100, 180]);
           report.swiped = focusedTerminal();
-          // Codex's console only shows, so there's nothing to paste into.
+          // A long press, held where it began: that's for selecting, not typing.
+          document.activeElement.blur();
+          var held = new Touch({ identifier: 1, target: byId("pane-rc"), clientX: 100, clientY: 100 });
+          byId("pane-rc").dispatchEvent(new TouchEvent("touchstart", { touches: [held], changedTouches: [held], bubbles: true }));
+        }, pause: 900 },
+        { run: function () {
+          var held = new Touch({ identifier: 1, target: byId("pane-rc"), clientX: 100, clientY: 100 });
+          byId("pane-rc").dispatchEvent(new TouchEvent("touchend", { touches: [], changedTouches: [held], bubbles: true }));
+          report.longPressed = focusedTerminal();
+          // Codex's console only shows, so there's nothing to paste into, and a
+          // tap on it brings up no keyboard.
           byId("tab-codex").click();
           report.pasteOnCodex = !byId("term-paste").hidden;
+          document.activeElement.blur();
+          touch(byId("pane-codex"), [100, 100], [101, 100]);
+          report.tappedCodex = focusedTerminal();
         } }
       ];
     }
     return [
       { run: function () {
         report.first = { claudeShown: !byId("conversations-claude").hidden, codexShown: !byId("conversations-codex").hidden };
+        // Paste and Copy, rendered hidden for a page without the script, shown by it.
+        report.toolsShown = !document.querySelector("#console .termtools").hidden;
         window.scrollTo(0, document.body.scrollHeight);
         heldRows()[0].querySelector("[data-console]").click();
       }, pause: 400 },
@@ -627,9 +652,57 @@
         // A tab kept for a conversation since closed, and something that isn't an id at all.
         var kept = JSON.parse(localStorage.getItem("opsbox-console-conversations"));
         localStorage.setItem("opsbox-console-conversations",
-          JSON.stringify(kept.concat(["2d8b8c50-3e4f-4071-8c1d-2e3f4a5b6c7d", 7])));
+          JSON.stringify(kept.concat(["conversation:2d8b8c50-3e4f-4071-8c1d-2e3f4a5b6c7d", 7, "__proto__"])));
         location.reload();
       }, pause: 5000 }
+    ];
+  }
+
+  function codexTabs() {
+    var codexRows = function () { return document.querySelectorAll("#conversations [data-codex-console]"); };
+    var tabsNow = function () {
+      return Array.prototype.map.call(document.querySelectorAll("#console .conversation-tab"), function (tab) {
+        var icon = tab.querySelector(".activity");
+        return { id: tab.id, label: tab.querySelector(".label").textContent, tooltip: tab.title,
+                 selected: tab.getAttribute("aria-selected"), icon: icon.hidden ? null : icon.textContent,
+                 iconClass: icon.className };
+      });
+    };
+    var shownActions = function () {
+      return Array.prototype.filter.call(document.querySelectorAll("#console .panelhead > .actions"), function (bar) {
+        return !bar.hidden;
+      }).map(function (bar) { return bar.textContent; });
+    };
+    var focusedPane = function () {
+      var area = document.activeElement;
+      return area && area.classList.contains("xterm-helper-textarea") ? area.closest(".termframe > .terminal").id : area.id;
+    };
+    var pane = "#pane-codex-conversation-" + codexRows()[0].dataset.codexConsole;
+    return [
+      { run: function () { codexRows()[0].click(); }, pause: 600 },
+      { when: function () { return document.querySelector(pane + " .xterm-helper-textarea"); }, run: function () {
+        report.opened = { tabs: tabsNow(), pasteShown: !byId("term-paste").hidden,
+                          statusHidden: byId("rc-status").hidden, actions: shownActions() };
+        // The server has ended it: a key goes nowhere, and Enter opens it again.
+        typeInto(pane, "q");
+      } },
+      { run: function () { typeInto(pane, "\r"); }, pause: 800 },
+      { run: function () { typeInto(pane, "w"); } },
+      { run: function () { codexRows()[1].click(); }, pause: 600 },
+      { run: function () {
+        report.second = tabsNow();
+        document.querySelector("#console .panelhead > .actions:not([hidden]) button").click();
+      }, pause: 300 },
+      { run: function () {
+        report.afterClose = { tabs: tabsNow().map(function (tab) { return tab.label; }), focused: focusedPane(),
+                              remembered: JSON.parse(localStorage.getItem("opsbox-console-conversations")) };
+        // A Claude Code conversation the server ends while a field elsewhere is being typed in.
+        document.querySelector("#conversations [data-console]").click();
+        byId("file-path").focus();
+      }, pause: 600 },
+      { run: function () {
+        report.endedElsewhere = { tabs: tabsNow().map(function (tab) { return tab.label; }), focused: focusedPane() };
+      } }
     ];
   }
 
@@ -637,7 +710,7 @@
     setTimeout(function () {
       var drive = document.querySelector("script[data-drive]").dataset.drive;
       var drives = { uploads: uploadPage, "first-upload": firstUploadPage, providers: providerConsoles,
-                     "codex-finish": finishingCodex, conversations: conversationsBox };
+                     "codex-finish": finishingCodex, conversations: conversationsBox, "codex-tabs": codexTabs };
       steps(drives[drive] ? drives[drive]() : document.querySelector("#code") ? signingInPage() : signedInPage());
     }, 200);
   });

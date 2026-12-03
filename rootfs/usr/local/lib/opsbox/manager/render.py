@@ -266,8 +266,9 @@ def _console(ctx: dict) -> str:
     )
     # A phone can't select a terminal's text or reach its paste menu, so these
     # do it through a box of plain text. Paste is for the tabs that take typing.
+    # Shown by the script, which they need.
     tools = (
-        '<div class="termtools"><button type="button" class="secondary small" id="term-paste">Paste</button>'
+        '<div class="termtools" hidden><button type="button" class="secondary small" id="term-paste">Paste</button>'
         '<button type="button" class="secondary small" id="term-copy">Copy</button></div>'
     )
     dialogs = (
@@ -359,17 +360,19 @@ def _conversation_row(ctx: dict, row: dict) -> str:
 
 
 def _codex_conversation_row(ctx: dict, row: dict) -> str:
-    """One of Codex's conversations, and archiving it."""
+    """One of Codex's conversations: its console, and archiving it."""
     status = ""
     if row["state"] in CODEX_THREAD_STATES:
         state, symbol, word = CODEX_THREAD_STATES[row["state"]]
         status = (f'<span class="status state-{state}"><span class="symbol" aria-hidden="true">{symbol}</span>'
                   f'<span class="word">{e(word)}</span></span>')
+    # Any of them: Codex's console opens one at rest too, in Codex Remote Control.
+    console = f'<button type="button" class="secondary small" data-codex-console="{e(row["id"])}">Console</button>'
     archive = _form(ctx, "/codex/conversations/archive", "Archive", css="secondary small", fields={"id": row["id"]},
                     confirm="Archive this conversation? It leaves this list, and Codex keeps it in its archive.")
     return (
         f'<li class="row conversation" data-codex-conversation="{e(row["id"])}">{_conversation_main(row)}'
-        f'<div class="actions">{status}{archive}</div></li>'
+        f'<div class="actions">{status}{console}{archive}</div></li>'
     )
 
 

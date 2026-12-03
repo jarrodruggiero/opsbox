@@ -1,6 +1,7 @@
 """Exercise the provider wizard, native login protocol and browser authorization."""
 from __future__ import annotations
 
+import base64
 import json
 import os
 import sys
@@ -456,7 +457,7 @@ def test_a_codex_only_box_lists_only_codex_conversations(provider_box):
     ctx = browser.ctx()
     assert ctx["conversations"] == {"rows": [], "more": 0}
     page = render.page(ctx)
-    assert 'id="conversations-claude"' not in page and 'id="conversation-frame"' not in page
+    assert 'id="conversations-claude"' not in page and "data-console=" not in page
     # No Remote Control daemon in the test, so nothing to list: it says why.
     assert 'id="conversations-codex"' in page and "while Codex Remote Control is running" in page
     assert 'role="tablist" aria-label="Conversations"' not in page
@@ -465,3 +466,90 @@ def test_a_codex_only_box_lists_only_codex_conversations(provider_box):
     assert box.resumed.opened == []
     assert browser.get(f"/conversations/console?id={conversation}").status == 404
     assert json.loads(browser.get("/api/status").body)["conversations"] == {}
+
+
+def test_a_codex_conversations_console(provider_box, tmp_path):
+    """Opened only for a conversation Codex lists, and only in this browser: typed into, streamed, resized,
+    closed; closed for every browser when the conversation is archived, and for one when it's signed out."""
+    from test_web import open_stream, read_event
+
+    from opsbox.manager import keys
+    from opsbox.manager.codex_consoles import CodexConsoles
+    box = provider_box
+    browser = Browser(box.port)
+    assert choose(browser, "codex").status == 303
+    assert sign_into_codex(browser).status == 303
+    listed, waiting, never = (f"01a23725-8241-7223-a1c4-0eddf6b6185{n}" for n in range(3))
+    daemon = FakeDaemon(box.manager.codex_home, [
+        codex_thread(listed, name="Fix the alert", cwd=str(box.home / "workspace"), state="active", updated=200),
+        codex_thread(waiting, name="Plex", status={"type": "active", "activeFlags": ["waitingOnApproval"]}, updated=100),
+    ])
+    consoles = CodexConsoles(home=box.manager.codex_home, workdir=str(box.home / "workspace"),
+                             env_file=keys.env_path(), binary=str(tmp_path / "codex"))
+    try:
+        box.manager.codex_threads = codex_threads.Threads(box.manager.codex_home)
+        box.manager.codex_consoles = consoles
+        token = browser.csrf()
+        # What each is doing, for its tab.
+        assert json.loads(browser.get("/api/status").body)["codexConversations"] == {
+            listed: {"activity": "working"}, waiting: {"activity": "waiting"}}
+        size = {"csrf": token, "cols": "90", "rows": "30"}
+        assert browser.post("/codex/conversations/console/open", {**size, "id": never}).status == 409
+        assert consoles.get(session_id(browser.cookies[web.SESSION_COOKIE]), never) is None
+        assert browser.post("/codex/conversations/console/open", {**size, "csrf": "wrong", "id": listed}).status == 403
+        assert browser.get(f"/codex/conversations/console?id={listed}").status == 404
+        assert browser.post("/codex/conversations/console/open", {**size, "id": listed}).status == 204
+        conn, resp = open_stream(browser, f"/codex/conversations/console?id={listed}")
+        try:
+            assert resp.status == 200 and resp.headers["Content-Type"] == "text/event-stream"
+            assert read_event(resp)[0] == "event: reset"
+            assert browser.post("/codex/conversations/input", {"csrf": token, "id": listed, "data": "hello\r"}).status == 204
+            seen = b""
+            while b"typed: hello" not in seen:
+                seen += base64.b64decode(read_event(resp)[-1][len("data: "):])
+        finally:
+            conn.close()
+        assert browser.post("/codex/conversations/resize", {"csrf": token, "id": listed, "cols": "100", "rows": "40"}).status == 204
+        # Another browser has none of its own, and can't type into this one.
+        other = Browser(box.port)
+        assert sign_into_codex(other).status == 303
+        assert other.get(f"/codex/conversations/console?id={listed}").status == 404
+        assert other.post("/codex/conversations/input", {"csrf": other.csrf(), "id": listed, "data": "x"}).status == 409
+        # Closed with its tab.
+        mine = consoles.get(session_id(browser.cookies[web.SESSION_COOKIE]), listed)
+        assert browser.post("/codex/conversations/console/close", {"csrf": token, "id": listed}).status == 204
+        assert consoles.get(session_id(browser.cookies[web.SESSION_COOKIE]), listed) is None
+        assert browser.post("/codex/conversations/input", {"csrf": token, "id": listed, "data": "x"}).status == 409
+        # Archived: every browser's console for it closes.
+        assert browser.post("/codex/conversations/console/open", {**size, "id": listed}).status == 204
+        assert other.post("/codex/conversations/console/open", {**size, "csrf": other.csrf(), "id": listed}).status == 204
+        assert browser.post("/codex/conversations/archive", {"csrf": token, "id": listed}).status == 303
+        assert all(consoles.get(session_id(b.cookies[web.SESSION_COOKIE]), listed) is None for b in (browser, other))
+        # Signed out: that browser's consoles close, and only its.
+        assert browser.post("/codex/conversations/console/open", {**size, "id": waiting}).status == 204
+        assert other.post("/codex/conversations/console/open", {**size, "csrf": other.csrf(), "id": waiting}).status == 204
+        other_id = session_id(other.cookies[web.SESSION_COOKIE])
+        assert other.post("/browsers/signout", {"csrf": other.csrf()}).status == 303
+        assert consoles.get(other_id, waiting) is None
+        assert consoles.get(session_id(browser.cookies[web.SESSION_COOKIE]), waiting) is not None
+        assert not mine.running()
+    finally:
+        consoles.close_all()
+        daemon.stop()
+
+
+def test_codex_consoles_are_not_on_a_claude_box(box):
+    """Behind the same gate as Codex's other routes, and no activity in the status, whatever Codex would say."""
+    from types import SimpleNamespace
+
+    from opsbox.manager.codex_threads import Thread
+    box.manager.codex_threads = SimpleNamespace(list=lambda: [Thread(
+        id="01a23725-8241-7223-a1c4-0eddf6b61851", title="", cwd=None, last_active=0.0, state="active", activity="working")])
+    browser = Browser(box.port)
+    assert sign_in(browser).status == 303
+    token, thread_id = browser.csrf(), "01a23725-8241-7223-a1c4-0eddf6b61851"
+    for path in ("/codex/conversations/console/open", "/codex/conversations/console/close",
+                 "/codex/conversations/input", "/codex/conversations/resize"):
+        assert browser.post(path, {"csrf": token, "id": thread_id, "cols": "80", "rows": "24"}).status == 404, path
+    assert browser.get(f"/codex/conversations/console?id={thread_id}").status == 404
+    assert json.loads(browser.get("/api/status").body)["codexConversations"] == {}

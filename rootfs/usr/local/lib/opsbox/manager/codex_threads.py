@@ -61,6 +61,11 @@ SOURCE_KINDS = ["cli", "vscode", "exec", "appServer"]
 # The thread states the page knows. "notLoaded" is a thread at rest on disk.
 STATES = ("notLoaded", "idle", "active", "systemError")
 
+# What a loaded thread is doing, in the words the page uses for Claude Code's
+# sessions too. An active thread with either flag is waiting for its person.
+ACTIVITIES = {"idle": "ready", "active": "working", "systemError": "error"}
+WAITING_FLAGS = ("waitingOnApproval", "waitingOnUserInput")
+
 _WEBSOCKET_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 
@@ -70,13 +75,17 @@ class Unavailable(Exception):
 
 @dataclass(frozen=True)
 class Thread:
-    """One Codex conversation, as the page lists it. last_active is 0.0 when Codex gave no usable time."""
+    """One Codex conversation, as the page lists it. last_active is 0.0 when Codex gave no usable time.
+
+    activity is None for a thread at rest on disk.
+    """
 
     id: str
     title: str
     cwd: str | None
     last_active: float
     state: str
+    activity: str | None = None
 
 
 class _Connection:
@@ -228,12 +237,18 @@ def _thread(entry: object) -> Thread | None:
     updated = entry.get("updatedAt")
     status = entry.get("status")
     state = status.get("type") if isinstance(status, dict) else None
+    state = state if state in STATES else "notLoaded"
+    activity = ACTIVITIES.get(state)
+    flags = status.get("activeFlags") if isinstance(status, dict) else None
+    if state == "active" and isinstance(flags, list) and any(flag in WAITING_FLAGS for flag in flags):
+        activity = "waiting"
     return Thread(
         id=thread_id,
         title=title,
         cwd=cwd or None,
         last_active=float(updated) if type(updated) is int and 0 <= updated <= LATEST else 0.0,
-        state=state if state in STATES else "notLoaded",
+        state=state,
+        activity=activity,
     )
 
 
@@ -284,6 +299,13 @@ class Threads:
             # Only what this listing said can be archived: not an id from a daemon since replaced.
             self._listed = {thread.id for thread in threads} if threads is not None else set()
             return threads
+
+    def find(self, thread_id: str) -> Thread | None:
+        """The listed thread with this id; None if Codex doesn't list it, or its daemon isn't there."""
+        for thread in self.list() or []:
+            if thread.id == thread_id:
+                return thread
+        return None
 
     def archive(self, thread_id: str) -> None:
         """Move one listed thread to Codex's archive; Refused says why not."""

@@ -191,3 +191,36 @@ def test_a_daemon_not_running_yet_is_asked_again_on_the_next_load(home) -> None:
         assert [t.id for t in threads.list()] == [A]
     finally:
         fake.stop()
+
+
+@pytest.mark.parametrize("status, activity", [
+    ({"type": "notLoaded"}, None),
+    ({"type": "idle"}, "ready"),
+    ({"type": "active", "activeFlags": []}, "working"),
+    ({"type": "active"}, "working"),
+    ({"type": "active", "activeFlags": ["waitingOnApproval"]}, "waiting"),
+    ({"type": "active", "activeFlags": ["somethingNew", "waitingOnUserInput"]}, "waiting"),
+    ({"type": "active", "activeFlags": ["somethingNew"]}, "working"),
+    # Only a list of flags counts: a map's keys aren't flags.
+    ({"type": "active", "activeFlags": {"waitingOnApproval": True}}, "working"),
+    # Only an active thread waits.
+    ({"type": "idle", "activeFlags": ["waitingOnApproval"]}, "ready"),
+    ({"type": "systemError"}, "error"),
+    ({"type": "somethingNew"}, None),
+])
+def test_what_each_thread_is_doing(home, daemon, status, activity) -> None:
+    """In the words the page uses for Claude Code's sessions: waiting when Codex waits for its person."""
+    daemon.threads = [thread(A, status=status)]
+    assert [t.activity for t in Threads(home).list()] == [activity]
+
+
+def test_finds_only_a_thread_codex_lists(home, daemon) -> None:
+    daemon.threads = [thread(A, name="Fix the alert"), thread(B, name="Plex")]
+    threads = Threads(home)
+    assert threads.find(B).title == "Plex"
+    assert threads.find(C) is None
+    assert threads.find("") is None
+
+
+def test_finds_nothing_without_a_daemon(home) -> None:
+    assert Threads(home).find(A) is None

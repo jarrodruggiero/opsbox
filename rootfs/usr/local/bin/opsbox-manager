@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, "/usr/local/lib")
 
-from opsbox.manager import codex, codex_threads, conversations, keys, render, resumed, served, sessions, shell, supervisor, web  # noqa: E402
+from opsbox.manager import codex, codex_consoles, codex_threads, conversations, keys, render, resumed, served, sessions, shell, supervisor, web  # noqa: E402
 from opsbox.manager.config import Config  # noqa: E402
 
 
@@ -50,6 +50,9 @@ def main() -> int:
     )
     index = conversations.Index(home / ".claude/projects")
     threads = codex_threads.Threads(home / ".codex")
+    consoles = codex_consoles.CodexConsoles(
+        home=home / ".codex", workdir=workdir, env_file=keys.env_path(), base_env=config.environment,
+    )
     held = resumed.Resumed(
         state=state, home=home, workdir=workdir, index=index,
         env_file=keys.env_path(), owner_file=state / "owner", base_env=config.environment,
@@ -64,7 +67,7 @@ def main() -> int:
         codex_rc=codex_rc,
         codex_console=codex_console,
         config=config,
-        index=index, resumed=held, codex_threads=threads,
+        index=index, resumed=held, codex_threads=threads, codex_consoles=consoles,
     )
     manager.clear_stale_signins()
     noted = served.Served(state / "served.json", rc)

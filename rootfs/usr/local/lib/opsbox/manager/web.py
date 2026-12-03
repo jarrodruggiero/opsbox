@@ -138,7 +138,8 @@ SECURITY_HEADERS = {
 PRESESSION_SHAPE = re.compile(r"[A-Za-z0-9_-]{43}")
 # Keystrokes and terminal sizes: a line per key in the container's log would
 # bury everything else, and keystrokes are never its business.
-QUIET_ROUTES = {"/console/input", "/console/resize", "/shell/input", "/shell/resize", "/conversations/input", "/conversations/resize"}
+QUIET_ROUTES = {"/console/input", "/console/resize", "/shell/input", "/shell/resize", "/conversations/input", "/conversations/resize",
+                "/codex/conversations/input", "/codex/conversations/resize"}
 
 # How many conversations the page lists before "Show all": the newest are the
 # ones worth reopening, and a box collects hundreds.
@@ -207,6 +208,7 @@ class Manager:
         index=None,
         resumed=None,
         codex_threads=None,
+        codex_consoles=None,
         codex_rc=None,
         codex_console=None,
         codex_binary: str = codex.CODEX,
@@ -223,6 +225,7 @@ class Manager:
         self.index = index
         self.resumed = resumed
         self.codex_threads = codex_threads
+        self.codex_consoles = codex_consoles
         # Host names compare case-insensitively, and a list typed as
         # "a.home, b.home" means two names.
         self.hosts = [h.strip().lower() for h in hosts or [] if h.strip()]
@@ -372,7 +375,7 @@ class Manager:
         if enable:
             self.config.set_mode(mode)
             self.sessions.revoke_all()
-            self.shells.close_all()
+            self.close_consoles()
         if new_signin:
             codex.install_login(self.codex_flow.auth_path, self.codex_home)
         if self.codex_owner() is None:
@@ -430,7 +433,7 @@ class Manager:
             self._clear_codex()
             self._codex_signing_out = True
         try:
-            self.shells.close_all()
+            self.close_consoles()
             self.codex_rc.sign_out()
         finally:
             with self.lock:
@@ -593,11 +596,17 @@ class Manager:
             if self.signin_mine(owner):
                 self._clear_flow()
 
+    def close_consoles(self) -> None:
+        """Close every browser's shell and Codex consoles: every browser has been signed out."""
+        self.shells.close_all()
+        if self.codex_consoles is not None:
+            self.codex_consoles.close_all()
+
     def sign_box_out(self) -> None:
         """Stop Remote Control and the conversations held open, sign the box out of Claude, and end every browser's session."""
         with self.lock:
             self.sessions.revoke_all()
-            self.shells.close_all()
+            self.close_consoles()
             self._clear_flow()
             self._clear_codex()
             self.rc.stop()
@@ -869,6 +878,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "codexSignedIn": self.manager.codex_signed_in() if codex_rc else False,
             "login": {"active": self.manager.login is not None},
             "shell": {"open": shell is not None and shell.running()},
+            "codexConversations": self._codex_activity(),
             "conversations": {
                 conversation_id: {"state": held["state"],
                                   "symbol": conversation_status(held["state"])[0],
@@ -877,6 +887,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 for conversation_id, held in (self.manager.resumed.status() if self.manager.resumed and self.manager.enabled("claude") else {}).items()
             },
         }
+
+    def _codex_activity(self) -> dict:
+        """What each of Codex's loaded conversations is doing, for its console tab."""
+        if not self.manager.enabled("codex") or self.manager.codex_threads is None:
+            return {}
+        return {t.id: {"activity": t.activity} for t in self.manager.codex_threads.list() or [] if t.activity}
 
     def _form(self) -> dict[str, str] | None:
         """The urlencoded body, first value per field; None after sending an error."""
@@ -981,6 +997,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self._json(404, {"error": "That conversation isn't open."})
                 return
             self._stream(runner.console, token, tell_end=True)
+        elif path == "/codex/conversations/console":
+            self._codex_console_stream()
         else:
             self._text(404, b"Not found.")
 
@@ -988,6 +1006,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """The supervisor holding this conversation open, or None."""
         resumed = self.manager.resumed
         return resumed.runner(conversation_id) if resumed and conversation_id else None
+
+    def _codex_console_stream(self) -> None:
+        """This browser's console for one of Codex's conversations, as server-sent events."""
+        token = self._session()
+        if not self.manager.enabled("codex") or self.manager.codex_consoles is None:
+            self._text(404, b"Not found.")
+            return
+        if not token:
+            self._json(401, {"error": "Sign in first."})
+            return
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        console = self.manager.codex_consoles.get(session_id(token), (query.get("id") or [""])[0])
+        if console is None:
+            self._json(404, {"error": "This browser has no console open for that conversation."})
+            return
+        console.viewer_joined()
+        try:
+            self._stream(console.console, token, tell_end=True)
+        finally:
+            console.viewer_left()
 
     def _shell_stream(self) -> None:
         """This browser's shell, as server-sent events."""
@@ -1111,7 +1149,33 @@ class Handler(http.server.BaseHTTPRequestHandler):
             else:
                 # Only an id Codex listed ever reaches it: codex_threads checks.
                 manager.codex_threads.archive(form.get("id", ""))
+                if manager.codex_consoles is not None:
+                    manager.codex_consoles.close_thread(form.get("id", ""))
                 self._redirect("archived")
+        elif path == "/codex/conversations/console/open":
+            size = self._size(form)
+            if size:
+                # Only a conversation Codex lists ever reaches its command line.
+                thread = manager.codex_threads.find(form.get("id", "")) if manager.codex_threads else None
+                if thread is None or manager.codex_consoles is None:
+                    self._refuse(409, "That conversation isn't on this box, or Codex Remote Control isn't running.")
+                else:
+                    manager.codex_consoles.open(session_id(session), thread, *size)
+                    self._no_content()
+        elif path == "/codex/conversations/console/close":
+            if manager.codex_consoles is not None:
+                manager.codex_consoles.close(session_id(session), form.get("id", ""))
+            self._no_content()
+        elif path == "/codex/conversations/input":
+            console = self._codex_console(session, form)
+            self._typed(console.write if console else None, form, "This browser has no console open for that conversation.")
+        elif path == "/codex/conversations/resize":
+            size = self._size(form)
+            console = self._codex_console(session, form)
+            if size:
+                if console:
+                    console.resize(*size)
+                self._no_content()
         elif path == "/codex/start":
             manager.codex_rc.start()
             self._redirect("started")
@@ -1214,19 +1278,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
             else:
                 manager.sessions.revoke_id(target)
             manager.shells.close(target)
+            if manager.codex_consoles is not None:
+                manager.codex_consoles.close_owner(target)
             if target == this:
                 self._redirect("browser-signed-out", [_clear(SESSION_COOKIE)])
             else:
                 self._redirect("other-signed-out")
         elif path == "/browsers/signout-all":
             manager.sessions.revoke_all()
-            manager.shells.close_all()
+            manager.close_consoles()
             self._redirect("all-signed-out", [_clear(SESSION_COOKIE)])
         elif path == "/box/signout":
             manager.sign_box_out()
             self._redirect("box-signed-out", [_clear(SESSION_COOKIE)])
         else:
             self._text(404, b"Not found.")
+
+    def _codex_console(self, session: str, form: dict[str, str]):
+        """This browser's console for the conversation the form names, or None."""
+        consoles = self.manager.codex_consoles
+        return consoles.get(session_id(session), form.get("id", "")) if consoles else None
 
     def _typed(self, write, form: dict[str, str], gone: str) -> None:
         """Hand keystrokes to a terminal."""
