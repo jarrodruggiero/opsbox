@@ -141,6 +141,10 @@ or workspace, and later browsers must prove the same identities. Finish setup
 promptly on a trusted network. When both providers are configured, one login
 alone gives no access. Signing either provider out in the manager revokes the
 browser sessions and closes their shells. The other provider stays connected.
+The **Browsers** panel lists each browser signed in to the page and when it
+signed in. **Sign out** ends one browser's session and closes its shell and
+consoles; **Sign out all** does that for every browser. Either way the box stays
+signed in to its providers. A browser's session otherwise lasts 30 days.
 To change a pinned account, sign out of that provider, stop the container, and
 remove its owner record from the home volume. Claude uses
 `~/.config/opsbox/manager/owner` and Codex uses
@@ -193,10 +197,11 @@ in the image. The manager page puts things there three ways:
   until you remove it). The page and the provisioning API refuse settings known
   to change what runs, whom tools trust or where they send things: `PATH`,
   editors and pagers, shell prompts, `MAKEFLAGS`, proxies, certificates,
-  `GIT_*` apart from the author and committer names, and the like. No such list
-  is complete. Set those in the container's environment or `config.yaml`, which only
-  refuse what would take the box's sign-ins away. A setting saved before it was
-  refused is listed as not applied, so you can remove it.
+  `GIT_*` apart from the author and committer names and emails, and the like.
+  No such list is complete. Set those in the container's environment or
+  `config.yaml`, which only refuse what would take the box's sign-ins away. A
+  setting saved before it was refused is listed as not applied, so you can
+  remove it.
 - **SSH key:** generated on the box, with only its public half shown.
 
 Claude Code stores its sign-in and settings under `~/.claude` and
@@ -217,9 +222,10 @@ your kubeconfig can do what your kubeconfig can do, and Claude can read it.
 The manager can provision its files, environment, and SSH key over HTTP. Set
 `api.token_file` in YAML or `OPSBOX_API_TOKEN_FILE` to an absolute path on the
 box, then restart it. Set the file to mode `0600` and make it readable by the
-opsbox user. It must contain a single random bearer token of at least 43
-characters, for example from `openssl rand -hex 32`. A read-only secret mount
-works well. With no token file configured, the API is off.
+opsbox user. It must contain a single random bearer token: 43 to 256 letters,
+digits, `-`, `.`, `_`, `~`, `+` or `/`, with up to two `=` at the end, and not
+one character repeated. `openssl rand -hex 32` makes one. A read-only secret
+mount works well. With no token file configured, the API is off.
 
 Send `Authorization: Bearer <token>` on each request. The API works before
 interactive setup, so automation can prepare a fresh box. It uses the
@@ -266,9 +272,40 @@ only the public key and its OpenSSH SHA-256 fingerprint. The API returns opaque
 revisions for files and environment variables so clients can detect drift
 without downloading their values.
 
-The endpoints provide create, read, update, and delete operations for a
-Terraform provider. Its SSH resource can use the public key as an output for
-another resource that grants access.
+### Provisioning with Terraform
+
+To set a box up from code rather than from the page, use
+[terraform-provider-opsbox](https://github.com/jarrodruggiero/terraform-provider-opsbox),
+which drives the provisioning API: `opsbox_file` for the four files above,
+`opsbox_environment` for environment settings, and `opsbox_ssh_key` for the
+box's key, whose public key another resource can use to let the box in. File
+contents and values are write-only arguments, so they never enter Terraform's
+plan or state, and the provider detects drift from the API's revisions.
+Terraform 1.11 or later is required.
+
+```hcl
+terraform {
+  required_providers {
+    opsbox = { source = "jarrodruggiero/opsbox" }
+  }
+}
+
+provider "opsbox" {
+  endpoint = "https://opsbox.example.com" # the HTTPS proxy opsbox trusts
+  # The bearer token comes from OPSBOX_API_TOKEN, or set api_token.
+}
+
+resource "opsbox_file" "kubeconfig" {
+  path            = ".kube/config"
+  content_wo      = var.kubeconfig
+  content_version = 1 # raise it to upload new contents
+}
+
+resource "opsbox_ssh_key" "box" {}
+```
+
+Its README covers every resource and argument, and importing what a box
+already has.
 
 ### Pinned tool versions in a repository
 
