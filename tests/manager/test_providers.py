@@ -438,7 +438,7 @@ def test_only_the_newest_codex_conversations_are_shown_until_asked_for_all(provi
         box.manager.codex_threads = codex_threads.Threads(box.manager.codex_home)
         listed = browser.ctx()["codex_conversations"]
         assert (len(listed["rows"]), listed["more"]) == (web.CONVERSATIONS_SHOWN + 1, 2)
-        assert listed["rows"][0]["id"] == ids[-1] and listed["rows"][-1]["id"] == ids[0]
+        assert [r["id"] for r in listed["rows"]][:2] == [ids[0], ids[-1]]
         every = json.loads(browser.get("/?conversations=all").body.decode()[len("<html>"):-len("</html>")])
         assert (len(every["codex_conversations"]["rows"]), every["codex_conversations"]["more"]) == (count, 0)
     finally:
@@ -468,6 +468,25 @@ def test_a_codex_only_box_lists_only_codex_conversations(provider_box):
     assert box.resumed.opened == []
     assert browser.get(f"/conversations/console?id={conversation}").status == 404
     assert json.loads(browser.get("/api/status").body)["conversations"] == {}
+
+
+def test_codex_s_open_conversations_keep_their_order_however_busy(provider_box) -> None:
+    """The newest made first, as their ids tell, whichever was active last. The rest go by activity."""
+    from types import SimpleNamespace
+    box = provider_box
+    browser = Browser(box.port)
+    assert choose(browser, "codex").status == 303
+    assert sign_into_codex(browser).status == 303
+    ids = [f"01a23725-8241-7223-a1c4-0eddf6b6185{n}" for n in range(4)]
+
+    def order(*active: int) -> list[int]:
+        # As Threads lists them: the last active first. The first two are open.
+        threads = [codex_threads.Thread(id=ids[n], title="", cwd=None, last_active=100.0 - at,
+                                        state="active" if n < 2 else "notLoaded") for at, n in enumerate(active)]
+        box.manager.codex_threads = SimpleNamespace(list=lambda: threads)
+        return [ids.index(r["id"]) for r in browser.ctx()["codex_conversations"]["rows"]]
+    assert order(3, 1, 0, 2) == [1, 0, 3, 2]
+    assert order(0, 2, 1, 3) == [1, 0, 2, 3]
 
 
 def test_a_codex_conversations_console(provider_box, tmp_path):

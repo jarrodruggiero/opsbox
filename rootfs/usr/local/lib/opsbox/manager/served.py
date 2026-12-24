@@ -16,6 +16,7 @@ conversations itself (see resumed.py), and they stay open from then on.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -39,6 +40,17 @@ EVERY = 300
 # Just after a start, Remote Control may not have brought every session back
 # yet, and an empty list then would forget them all.
 SETTLE = 900
+
+# The page asks what's running with every poll, a few seconds apart, from every
+# browser that has it open. One answer does for all of them for this long.
+LIVE_FOR = 5
+
+# How long a page waits for that answer, which normally takes a tenth of a second.
+LIVE_TIMEOUT = 5
+
+# How long the last answer stands while claude can't say. After that nothing is
+# taken to be running, or one that has ended could never be opened again.
+LIVE_FORGET = 60
 
 
 def project_folder(projects: Path, workdir: str) -> Path:
@@ -75,12 +87,12 @@ def parent(pid: int) -> int | None:
         return None
 
 
-def _running(claude: str | None) -> list[tuple[int, str]] | None:
+def _running(claude: str | None, timeout: float = 60) -> list[tuple[int, str]] | None:
     """Every Claude Code session running on the box, as (pid, conversation id); None if that can't be told."""
     try:
         done = subprocess.run(
             [claude or claude_cli.CLAUDE, "agents", "--json"],
-            capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
         )
         if done.returncode != 0:
             return None
@@ -115,6 +127,68 @@ def live(*, claude: str | None = None) -> set[str] | None:
     """
     running = _running(claude)
     return None if running is None else {conversation_id for _pid, conversation_id in running}
+
+
+class Live:
+    """What's running on the box now, for the page's list: a chat begun in the app is there as soon as it's begun."""
+
+    def __init__(self, *, claude: str | None = None, keep: float = LIVE_FOR, timeout: float = LIVE_TIMEOUT,
+                 forget: float = LIVE_FORGET, parent_of: Callable[[int], int | None] = parent) -> None:
+        self.claude = claude
+        self.keep = keep
+        self.timeout = timeout
+        self.forget = forget
+        self.parent_of = parent_of
+        self._lock = threading.Lock()
+        # When the last check began and ended, and when one last succeeded: long ago, until one has.
+        self._began = self._ended = self._told = float("-inf")
+        # Each conversation's process's parent, from that one.
+        self._processes: list[tuple[str, int]] | None = None
+
+    def where(self, rc_pid: int | None, *, fresh: bool = False) -> dict[str, str]:
+        """Where each running conversation runs: "app", under Remote Control or the manager, or "shell", anywhere else.
+
+        The manager's own children are in the app too. The page knows most of
+        them as held; after /clear, one of them runs a conversation it doesn't.
+
+        *fresh* asks now, rather than taking an answer up to LIVE_FOR seconds
+        old. When it can't be told, the last answer stands for a while: a
+        conversation doesn't stop because one check failed.
+        """
+        called = time.monotonic()
+        # One check at a time. A poll takes the last answer while another runs. A
+        # page being opened waits, and shares any check that began after it asked:
+        # with a claude that hangs, a queue of them would wait in turn.
+        if self._lock.acquire(blocking=fresh or self._processes is None):
+            try:
+                if self._began < called if fresh else time.monotonic() - self._ended >= self.keep:
+                    self._check()
+            finally:
+                self._lock.release()
+        processes = self._processes or []
+        in_app = {os.getpid(), rc_pid}
+        found: dict[str, str] = {}
+        for conversation_id, its_parent in processes:
+            # In both, it's in the app: that's where it can be carried on.
+            if its_parent in in_app:
+                found[conversation_id] = "app"
+            else:
+                found.setdefault(conversation_id, "shell")
+        return found
+
+    def _check(self) -> None:
+        """Ask claude, and keep what it says."""
+        self._began = time.monotonic()
+        running = _running(self.claude, self.timeout)
+        # For a failure too: the next poll mustn't wait on a claude that hangs.
+        self._ended = time.monotonic()
+        if running is not None:
+            self._told = self._ended
+            # One whose process has gone since has no parent, and isn't running.
+            self._processes = [(conversation_id, its_parent) for pid, conversation_id in running
+                               if (its_parent := self.parent_of(pid)) is not None]
+        elif self._ended - self._told >= self.forget:
+            self._processes = []
 
 
 class Served:

@@ -72,7 +72,7 @@ from pathlib import Path
 
 from . import api, claude, codex, files, keys, served
 from .config import MODES, Config
-from .render import conversation_status
+from .render import conversation_status, conversations_version
 from .sessions import _write_private, session_id
 from .supervisor import STATE_LABELS, detail_line
 
@@ -207,6 +207,7 @@ class Manager:
         shells=None,
         index=None,
         resumed=None,
+        live=None,
         codex_threads=None,
         codex_consoles=None,
         codex_rc=None,
@@ -224,6 +225,7 @@ class Manager:
         self.shells = shells
         self.index = index
         self.resumed = resumed
+        self.live = live or served.Live(claude=claude_path)
         self.codex_threads = codex_threads
         self.codex_consoles = codex_consoles
         # Host names compare case-insensitively, and a list typed as
@@ -811,10 +813,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "max_file_size_bytes": self.manager.config.max_file_size_bytes,
             "env": keys.env_rows() if session else [],
             "browsers": self._browsers(session) if session else [],
-            "conversations": self._conversations() if session and self.manager.enabled("claude") else {"rows": [], "more": 0},
-            "codex_conversations": self._codex_conversations() if session and self.manager.enabled("codex") else None,
-            # Show all asked for every conversation: the past ones aren't folded away.
-            "conversations_all": self._everything(),
+            **self._conversation_lists(session, fresh=True),
             "flash": flash,
             "error": error,
         }
@@ -825,17 +824,37 @@ class Handler(http.server.BaseHTTPRequestHandler):
         this = session_id(session)
         return [{**row, "current": row["id"] == this} for row in self.manager.sessions.list()]
 
-    def _conversations(self) -> dict:
-        """The newest conversations, or all of them on ?conversations=all, each with whether it's held open."""
+    def _conversation_lists(self, session: str | None, *, fresh: bool) -> dict:
+        """What the conversations box shows. *fresh* asks what's running now: a page being opened
+        shows it as it is, and a poll can take an answer a few seconds old."""
+        manager = self.manager
+        return {
+            "conversations": self._conversations(fresh) if session and manager.enabled("claude") else {"rows": [], "more": 0},
+            "codex_conversations": self._codex_conversations() if session and manager.enabled("codex") else None,
+            # Show all asked for every conversation: the past ones aren't folded away.
+            "conversations_all": self._everything(),
+        }
+
+    def _conversations(self, fresh: bool) -> dict:
+        """The newest conversations, or all of them on ?conversations=all, each with whether it's
+        held open here, or else where it's running."""
         manager = self.manager
         if manager.index is None:
             return {"rows": [], "more": 0}
+        elsewhere = manager.live.where(manager.rc.status().get("pid"), fresh=fresh)
         held = manager.resumed.status() if manager.resumed else {}
         listed = manager.index.refresh()
-        # Held ones always, however old: their Close, Console and question are on their rows.
-        shown = listed if self._everything() else [c for n, c in enumerate(listed) if n < CONVERSATIONS_SHOWN or c.id in held]
+        # Running ones always, however old: a held one's Close, Console and question are on its row.
+        shown = listed if self._everything() else [
+            c for n, c in enumerate(listed) if n < CONVERSATIONS_SHOWN or c.id in held or c.id in elsewhere
+        ]
+        # Running ones by when they began, the newest first, and not by when they
+        # were last active: busy ones would swap places under a finger.
+        shown = (sorted((c for c in shown if c.id in held or c.id in elsewhere), key=lambda c: (-c.started, c.id))
+                 + [c for c in shown if c.id not in held and c.id not in elsewhere])
         rows = [{"id": c.id, "title": c.title, "last_prompt": c.last_prompt, "folder": self._folder(c.cwd),
-                 "last_active": c.last_active, "held": held.get(c.id)} for c in shown]
+                 "last_active": c.last_active, "held": held.get(c.id),
+                 "elsewhere": None if c.id in held else elsewhere.get(c.id)} for c in shown]
         return {"rows": rows, "more": len(listed) - len(shown)}
 
     def _codex_conversations(self) -> dict | None:
@@ -847,6 +866,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         shown = threads if self._everything() else [
             t for n, t in enumerate(threads) if n < CONVERSATIONS_SHOWN or t.state != "notLoaded"
         ]
+        # Open ones in an order that activity doesn't change, as for Claude's.
+        # Codex's ids begin with the time they were made, so this is newest first.
+        shown = (sorted((t for t in shown if t.state != "notLoaded"), key=lambda t: t.id, reverse=True)
+                 + [t for t in shown if t.state == "notLoaded"])
         rows = [{"id": t.id, "title": t.title, "folder": self._folder(t.cwd), "last_active": t.last_active,
                  "state": t.state} for t in shown]
         return {"rows": rows, "more": len(threads) - len(shown)}
@@ -879,6 +902,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "login": {"active": self.manager.login is not None},
             "shell": {"open": shell is not None and shell.running()},
             "codexConversations": self._codex_activity(),
+            "conversationsVersion": conversations_version({
+                "csrf": self.manager.sessions.csrf(session), "mode": self.manager.mode,
+                **self._conversation_lists(session, fresh=False),
+            }),
             "conversations": {
                 conversation_id: {"state": held["state"],
                                   "symbol": conversation_status(held["state"])[0],

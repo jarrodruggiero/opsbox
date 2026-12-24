@@ -816,7 +816,7 @@
   /* ── a held conversation's console: a tab of its own, beside the others ── */
 
   // Only for the conversations whose Console was clicked, and kept through a
-  // reload: the page reloads whenever a conversation opens or closes. How
+  // reload, as Open and Close on this page are. How
   // they're named and shown is with the console's own state, above.
 
   function has(map, key) { return Object.prototype.hasOwnProperty.call(map, key); }
@@ -1087,7 +1087,7 @@
   /* ── Manage active conversations: folded away, and a tab per provider ─── */
 
   // Remembered in this browser only, so a reload after Open or Archive keeps
-  // them. Storage can be missing (a private window): then nothing is remembered.
+  // the tab. Storage can be missing (a private window): then nothing is remembered.
   function remembered(key) {
     try { return window.localStorage.getItem(key); } catch (err) { return null; }
   }
@@ -1104,12 +1104,36 @@
     // Folded, the tabs would switch panes no one can see.
     if (conversationsTabList) { conversationsTabList.hidden = folded; }
   }
+  // Folded whenever opsbox is opened. Only a load the page itself causes (a
+  // button like Open or Close, Show all, a reload of its own) leaves it unfolded:
+  // it says so just before, for that one load, in this tab's own storage.
+  var UNFOLDED = "opsbox-conversations-unfolded";
+  function keepUnfolded() {
+    if (!conversationsToggle || conversationsToggle.getAttribute("aria-expanded") !== "true") { return; }
+    try { window.sessionStorage.setItem(UNFOLDED, "1"); } catch (err) { /* it folds */ }
+  }
+  function reloadPage() {
+    keepUnfolded();
+    location.reload();
+  }
+  var staysUnfolded = false;
+  try {
+    staysUnfolded = window.sessionStorage.getItem(UNFOLDED) === "1";
+    window.sessionStorage.removeItem(UNFOLDED);
+  } catch (err) { /* it folds */ }
+  // On the window, so after every other listener has had its say: a form that's
+  // asked about first, or sent without leaving the page, isn't a load.
+  window.addEventListener("submit", function (event) {
+    if (!event.defaultPrevented && event.target.getAttribute("method") !== "dialog") { keepUnfolded(); }
+  });
   if (conversationsToggle && conversationsBody) {
-    foldConversations(remembered("opsbox-conversations-folded") === "1");
+    foldConversations(!staysUnfolded);
+    conversationsBody.addEventListener("click", function (event) {
+      if (event.target.closest(".more a") && !event.ctrlKey && !event.metaKey && !event.shiftKey) { keepUnfolded(); }
+    });
     conversationsToggle.addEventListener("click", function () {
       var fold = conversationsToggle.getAttribute("aria-expanded") === "true";
       foldConversations(fold);
-      remember("opsbox-conversations-folded", fold ? "1" : "0");
     });
   }
 
@@ -1143,20 +1167,85 @@
     });
   }
 
-  // Each listed conversation's state. One opened or ended elsewhere (/exit in
-  // the app, another browser) changes which buttons the row needs: a reload.
+  // Each held conversation's state, on its row.
   function applyConversations(held) {
-    var changed = false;
     document.querySelectorAll("li[data-conversation]").forEach(function (row) {
-      var now = held[row.dataset.conversation];
+      var id = row.dataset.conversation;
       var badge = row.querySelector("[data-conversation-status]");
-      if (Boolean(now) !== Boolean(badge)) { changed = true; return; }
-      if (!now) { return; }
-      badge.className = "status state-" + now.state;
-      badge.querySelector(".symbol").textContent = now.symbol;
-      badge.querySelector(".word").textContent = now.word;
+      if (!badge || !has(held, id)) { return; }
+      badge.className = "status state-" + held[id].state;
+      badge.querySelector(".symbol").textContent = held[id].symbol;
+      badge.querySelector(".word").textContent = held[id].word;
     });
-    return changed;
+  }
+
+  // The same control in the new list: that row's, or Show past conversations or Show all.
+  function sameControl(pane, control) {
+    var rowOf = function (element) {
+      var row = element.closest("li.conversation");
+      return row ? row.dataset.conversation || row.dataset.codexConversation : null;
+    };
+    return Array.prototype.find.call(pane.querySelectorAll("button, summary, a"), function (other) {
+      return other.tagName === control.tagName && rowOf(other) === rowOf(control) &&
+        (rowOf(control) === null || other.textContent === control.textContent);
+    });
+  }
+
+  function replaceConversations(fresh) {
+    ["conversations-claude", "conversations-codex"].forEach(function (id) {
+      var current = document.getElementById(id);
+      var next = fresh.querySelector("#" + id);
+      if (!current || !next || current.innerHTML === next.innerHTML) { return; }
+      var past = current.querySelector("details.past");
+      var unfolded = past && past.open;
+      var focused = current.contains(document.activeElement) ? document.activeElement : null;
+      current.replaceChildren.apply(current, Array.from(next.childNodes));
+      if (unfolded && current.querySelector("details.past")) { current.querySelector("details.past").open = true; }
+      if (focused) {
+        var same = sameControl(current, focused);
+        if (same) { same.focus({ preventScroll: true }); }
+        // Gone, or now folded away with the past ones, where it can't take focus.
+        if (!same || document.activeElement !== same) { conversationsToggle.focus({ preventScroll: true }); }
+      }
+    });
+    document.getElementById("conversations").dataset.version = fresh.dataset.version;
+    // One closed elsewhere (/exit in the app, another browser) has no console now.
+    var open = openConversations();
+    names.slice().forEach(function (name) {
+      if (conversationOf(name) && !has(open, name)) { removeConversationTab(name); }
+    });
+    // Codex's list can be had again: the tabs kept for it come back.
+    if (keptTabs.length && !document.querySelector("[data-codex-unlisted]")) {
+      var kept = keptTabs;
+      keptTabs = [];
+      kept.forEach(function (name) { if (has(open, name)) { addConversationTab(name, open[name]); } });
+      rememberConversationTabs();
+    }
+  }
+
+  // The list when it's no longer what the box has: a chat begun in the app, one
+  // that ended, a new title. In place, as a reload would lose what's half typed
+  // elsewhere on the page.
+  var fetchingConversations = false;
+  // The version last fetched for. Once each: should the page and the status
+  // ever disagree for good, that mustn't become a fetch with every poll.
+  var fetchedFor = null;
+  function refreshConversations(version) {
+    var section = document.getElementById("conversations");
+    if (!section || !version) { return; }
+    if (version === section.dataset.version) { fetchedFor = null; return; }
+    // Not under an open confirm: the form it answers for would be gone.
+    if (version === fetchedFor || fetchingConversations || anyDialogOpen()) { return; }
+    fetchingConversations = true;
+    fetchedFor = version;
+    fetch("/" + location.search).then(function (response) {
+      return response.ok ? response.text() : null;
+    }).then(function (page) {
+      var fresh = page && new DOMParser().parseFromString(page, "text/html").getElementById("conversations");
+      // Nor one just answered, whose form is about to be sent.
+      var sending = document.querySelector("#conversations form[data-confirmed]");
+      if (fresh && !anyDialogOpen() && !sending) { replaceConversations(fresh); } else { fetchedFor = null; }
+    }).catch(function () { fetchedFor = null; }).then(function () { fetchingConversations = false; });
   }
 
   /* ── keeping the state current, without a reload ───────────────────────── */
@@ -1212,15 +1301,14 @@
     if (status.codex && status.codex.state !== "running") { clearPairing(); }
     showStatus();
     reconnect(status);
-    // Only a status that lists them can say one changed: reloading on a status
-    // without the list would reload for ever.
-    if (status.conversations && applyConversations(status.conversations) && !anyDialogOpen()) { location.reload(); return; }
+    if (status.conversations) { applyConversations(status.conversations); }
+    refreshConversations(status.conversationsVersion);
     // "Couldn't tell" isn't a change: reloading on one failed check would lose
     // whatever is half typed.
     var signedIn = status.box.loggedIn ? "1" : "0";
     var codexSignedIn = status.codexSignedIn ? "1" : "0";
     if ((!status.box.unknown && signedIn !== document.body.dataset.signedIn ||
-         codexSignedIn !== document.body.dataset.signedCodex) && !anyDialogOpen()) { location.reload(); }
+         codexSignedIn !== document.body.dataset.signedCodex) && !anyDialogOpen()) { reloadPage(); }
   }
 
   // One at a time: a slow answer must not pile up polls until they hold all the
@@ -1232,9 +1320,10 @@
     // response sets the new cookie. A status response must not cancel that navigation.
     if (!document.body.dataset.state || document.hidden || polling || finishingCodexSignIn) { return; }
     polling = true;
-    fetch("/api/status").then(function (response) {
+    // With the page's own query, so that after Show all the version is of the whole list.
+    fetch("/api/status" + location.search).then(function (response) {
       if (finishingCodexSignIn) { return null; }
-      if (response.status === 401) { location.reload(); return null; }
+      if (response.status === 401) { reloadPage(); return null; }
       return response.ok ? response.json() : null;
     }).then(function (status) {
       if (status && !finishingCodexSignIn) { apply(status); }

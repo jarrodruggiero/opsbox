@@ -78,19 +78,23 @@ retries remote connections after failures. On a phone, tap the console to type.
 into a terminal or select its text.
 
 **Manage active conversations** has a tab for each provider. Each tab lists
-the open conversations first. The rest are under **Show past conversations**,
-newest first. The arrow by the heading folds the box away, and the page
-remembers that, and the tab, in this browser.
+the open conversations first: every one running now, whether you opened it here,
+began it in the app or started it in a shell. The rest are under **Show past
+conversations**, newest first. The list is current when the page loads, and an
+open page follows it within a few seconds. The box is folded each time you open
+opsbox, and the arrow by the heading unfolds it. The page remembers the tab in this
+browser.
 
 - **Claude Code:** Open puts a conversation back in the Claude app with its
   history. The manager runs `claude --resume <id> --remote-control=<title>` for
   it, so in the app it carries the title the page shows. The first time, it's a
   new entry there, and the app's earlier entry for it, if there is one, stays
   offline. It stays open, through restarts too, until you close it on the page
-  or `/exit` it in the app. A conversation already running, under Remote Control
-  or in a shell, isn't opened twice.
-- **Claude Code consoles:** Console on an open conversation adds a tab for it
-  beside Shell. The tab's mark shows what the session is doing: ◐ working,
+  or `/exit` it in the app. A conversation already running under Remote Control
+  or in a shell isn't opened twice, so it's listed with where it's running (**In
+  the app** or **In a shell**) and no buttons.
+- **Claude Code consoles:** Console on a conversation you opened here adds a tab
+  for it beside Shell. The tab's mark shows what the session is doing: ◐ working,
   ● ready, ? waiting for you, $ running a shell command. Hover for the whole
   title. Close tab removes only the tab; the conversation stays open. The page
   remembers the tabs in this browser.

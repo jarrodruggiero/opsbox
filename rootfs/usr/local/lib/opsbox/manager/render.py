@@ -16,7 +16,9 @@ setting's value or a file's contents.
 """
 from __future__ import annotations
 
+import hashlib
 import html
+import json
 import time
 
 from .supervisor import STATE_LABELS, detail_line
@@ -90,6 +92,10 @@ def conversation_status(state: str) -> tuple[str, str]:
     if state == "running":
         return "\u25cf", "In the app"
     return STATE_LABELS.get(state, ("?", "Unknown"))
+
+
+# Conversations running that the page doesn't hold, by where they run.
+ELSEWHERE = {"app": ("\u25cf", "In the app"), "shell": ("\u25cf", "In a shell")}
 
 
 def _form(ctx: dict, action: str, label: str, *, css: str = "secondary", confirm: str | None = None,
@@ -351,11 +357,22 @@ def _conversation_main(row: dict) -> str:
     return f'<div class="rowmain"><div class="rowname">{name}</div><div class="rowmeta">{e(meta)}</div>{last}</div>'
 
 
+def _named(row: dict) -> str:
+    """A conversation in a question about it, so that a press on the wrong row shows."""
+    return f"\u201c{row['title']}\u201d" if row["title"] else "this untitled conversation"
+
+
 def _conversation_row(ctx: dict, row: dict) -> str:
     """One of Claude's conversations, and opening or closing it."""
     fields = {"id": row["id"]}
     held = row["held"]
-    if held is None:
+    if held is None and row.get("elsewhere") in ELSEWHERE:
+        # Nothing to press: it's already running, and closing it is for where it was started.
+        symbol, word = ELSEWHERE[row["elsewhere"]]
+        status = (f'<span class="status state-running"><span class="symbol" aria-hidden="true">{symbol}</span>'
+                  f'<span class="word">{e(word)}</span></span>')
+        actions = ""
+    elif held is None:
         status = ""
         actions = _form(ctx, "/conversations/open", "Open", css="primary small", fields=fields)
     else:
@@ -367,7 +384,7 @@ def _conversation_row(ctx: dict, row: dict) -> str:
         actions = (
             f'<button type="button" class="secondary small" data-console="{e(row["id"])}">Console</button>'
             + _form(ctx, "/conversations/close", "Close", css="secondary small", fields=fields,
-                    confirm="Close this conversation? It leaves the Claude app, and its transcript is kept.")
+                    confirm=f"Close {_named(row)}? It leaves the Claude app, and its transcript is kept.")
         )
     return (
         f'<li class="row conversation" data-conversation="{e(row["id"])}">{_conversation_main(row)}'
@@ -385,7 +402,7 @@ def _codex_conversation_row(ctx: dict, row: dict) -> str:
     # Any of them: Codex's console opens one at rest too, in Codex Remote Control.
     console = f'<button type="button" class="secondary small" data-codex-console="{e(row["id"])}">Console</button>'
     archive = _form(ctx, "/codex/conversations/archive", "Archive", css="secondary small", fields={"id": row["id"]},
-                    confirm="Archive this conversation? It leaves this list, and Codex keeps it in its archive.")
+                    confirm=f"Archive {_named(row)}? It leaves this list, and Codex keeps it in its archive.")
     return (
         f'<li class="row conversation" data-codex-conversation="{e(row["id"])}">{_conversation_main(row)}'
         f'<div class="actions">{status}{console}{archive}</div></li>'
@@ -412,14 +429,15 @@ def _conversation_lists(listed: dict, row, is_open, ctx: dict, *, none_open: str
     )
 
 
-def _conversations(ctx: dict) -> str:
-    """Each provider's conversations on its own tab: open ones first, then the rest."""
+def _conversation_panes(ctx: dict) -> list[tuple[str, str, str]]:
+    """Each provider's conversations, open ones first, as (name, tab label, HTML)."""
     mode = ctx.get("mode", "claude")
     panes = []
     if mode in ("claude", "both"):
         panes.append(("claude", "Claude Code", (
-            '<p class="sub">Open ones are in the Claude app, and reopen when the box restarts.</p>'
-            + _conversation_lists(ctx["conversations"], _conversation_row, lambda r: r["held"] is not None, ctx,
+            '<p class="sub">Open ones are running now, in the Claude app or in a shell.</p>'
+            + _conversation_lists(ctx["conversations"], _conversation_row,
+                                  lambda r: r["held"] is not None or r.get("elsewhere") in ELSEWHERE, ctx,
                                   none_open="None open. Open a past one to carry on in the Claude app.")
         )))
     if mode in ("codex", "both"):
@@ -432,6 +450,23 @@ def _conversations(ctx: dict) -> str:
                # Marked, so the page keeps Codex's console tabs for when they're listed again.
                '<p class="empty" data-codex-unlisted>Codex\u2019s conversations show here while Codex Remote Control is running.</p>')
         )))
+    return panes
+
+
+def conversations_version(ctx: dict) -> str:
+    """A name for what the conversations box shows now: it changes when, and only when, that does.
+
+    /api/status carries it, so an open page knows to fetch the box again.
+    """
+    return hashlib.sha256(json.dumps(_conversation_panes(ctx)).encode()).hexdigest()[:16]
+
+
+def _conversations(ctx: dict) -> str:
+    """Each provider's conversations on its own tab.
+
+    Open here, for a page with no script; manager.js folds it away.
+    """
+    panes = _conversation_panes(ctx)
     tabs = ""
     if len(panes) > 1:
         tabs = '<div class="tabs" role="tablist" aria-label="Conversations">' + "".join(
@@ -446,7 +481,7 @@ def _conversations(ctx: dict) -> str:
         for n, (name, _, body) in enumerate(panes)
     )
     return (
-        '<section class="panel" id="conversations"><div class="panelhead"><div class="headgroup">'
+        f'<section class="panel" id="conversations" data-version="{conversations_version(ctx)}"><div class="panelhead"><div class="headgroup">'
         '<h2><button type="button" class="disclosure" id="conversations-toggle" aria-expanded="true"'
         ' aria-controls="conversations-body">Manage active conversations</button></h2>'
         f'{tabs}</div></div><div id="conversations-body">{bodies}</div></section>'

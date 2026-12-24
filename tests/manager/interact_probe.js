@@ -585,6 +585,9 @@
     }
     return [
       { run: function () {
+        // Folded on opening, whatever this browser did last time.
+        report.opensFolded = byId("conversations-body").hidden;
+        byId("conversations-toggle").click();
         report.first = { claudeShown: !byId("conversations-claude").hidden, codexShown: !byId("conversations-codex").hidden };
         // Paste and Copy, rendered hidden for a page without the script, shown by it.
         report.toolsShown = !document.querySelector("#console .termtools").hidden;
@@ -742,11 +745,113 @@
     ];
   }
 
+  // The list changing on the box while the page is open: a chat begun in the app,
+  // and one opened here that has ended. The server's page and status change once
+  // something is uploaded, so that is what tells it to.
+  function conversationsLive() {
+    var ids = function (selector) {
+      return Array.prototype.map.call(document.querySelectorAll(selector), function (row) { return row.dataset.conversation; });
+    };
+    var openIds = function () { return ids("#conversations-claude > ul > li"); };
+    var consoleTabs = function () {
+      return Array.prototype.map.call(document.querySelectorAll("#console .conversation-tab"), function (tab) { return tab.id; });
+    };
+    var past = function () { return document.querySelector("#conversations-claude details.past"); };
+    var startedWith;
+    return [
+      { run: function () {
+        byId("conversations-toggle").click();
+        document.querySelector("#conversations [data-console]").click();
+      }, pause: 400 },
+      { run: function () {
+        startedWith = openIds().length;
+        // As after Show all: what the page asks for from now on is the whole list.
+        history.replaceState(null, "", "/?conversations=all");
+        report.before = { open: openIds(), consoles: consoleTabs() };
+        past().open = true;
+        byId("file-path").value = "half typed";
+        // An open confirm: its form must still be there to answer for.
+        document.querySelector('#conversations form[action="/conversations/close"] button').click();
+        fetch("/files", { method: "POST", body: "" });
+      }, pause: 7000 },
+      { run: function () {
+        report.underDialog = { open: openIds(), asked: byId("confirm").open };
+        byId("confirm").requestClose();
+        past().querySelector("li button").focus();
+        report.focusedBefore = document.activeElement.closest("li").dataset.conversation;
+      } },
+      { when: function () { return openIds().length !== startedWith; }, run: function () {
+        var focused = document.activeElement;
+        report.after = {
+          open: openIds(),
+          status: document.querySelector("#conversations-claude > ul > li .status").textContent,
+          consoles: consoleTabs(),
+          pastOpen: past().open,
+          focused: focused.closest("li") ? [focused.closest("li").dataset.conversation, focused.textContent] : focused.id,
+          typed: byId("file-path").value,
+          folded: byId("conversations-body").hidden
+        };
+      }, pause: 7000 }
+    ];
+  }
+
+  // Which page loads leave the conversations box unfolded: those the page causes, once each.
+  function conversationsFolding() {
+    var loads = JSON.parse(sessionStorage.getItem("folding-probe") || "[]");
+    loads.push(byId("conversations-body").hidden ? "folded" : "unfolded");
+    sessionStorage.setItem("folding-probe", JSON.stringify(loads));
+    report.loads = loads;
+    var unfold = function () { if (byId("conversations-body").hidden) { byId("conversations-toggle").click(); } };
+    return [
+      // Refreshed by the person, unfolded or not: opened anew.
+      [{ run: function () { unfold(); location.reload(); }, pause: 5000 }],
+      [{ run: function () { unfold(); document.querySelector("#conversations-claude .more a").click(); }, pause: 5000 }],
+      // Open: the test's server answers without a page, so the load after it is asked for here.
+      [{ run: function () { document.querySelector('#conversations form[action="/conversations/open"] button').click(); }, pause: 500 },
+       { run: function () { location.reload(); }, pause: 5000 }],
+      // Close, asked about and dismissed: that isn't a load, nor is the popup's own form.
+      [{ run: function () { document.querySelector('#conversations form[action="/conversations/close"] button').click(); } },
+       { run: function () { byId("confirm").querySelector('button[value="cancel"]').click(); } },
+       { run: function () { location.reload(); }, pause: 5000 }],
+      // Folded by the person, Open keeps it folded.
+      [{ run: function () { document.querySelector('#conversations form[action="/conversations/open"] button').click(); }, pause: 500 },
+       { run: function () { location.reload(); }, pause: 5000 }],
+      [{ run: function () {} }]
+    ][loads.length - 1];
+  }
+
+  // Codex's tabs kept while its list can't be had, and the list coming back on a page that's open.
+  function conversationsKept() {
+    var saved = function () { return JSON.parse(localStorage.getItem("opsbox-console-conversations")); };
+    var tab = function () { return document.querySelector("#console .conversation-tab"); };
+    if (!sessionStorage.getItem("kept-probe")) {
+      return [{ run: function () {
+        sessionStorage.setItem("kept-probe", "1");
+        localStorage.setItem("opsbox-console-conversations", JSON.stringify(["codex-conversation:01a23725-8241-7223-a1c4-0eddf6b61851"]));
+        location.reload();
+      }, pause: 5000 }];
+    }
+    return [
+      { run: function () {
+        report.unlisted = { tab: Boolean(tab()), saved: saved() };
+        fetch("/files", { method: "POST", body: "" });
+      } },
+      { when: tab, run: function () {
+        report.listed = { tab: tab() && tab().id, saved: saved() };
+        if (tab()) { tab().click(); }
+      }, pause: 600 },
+      { run: function () { document.querySelector("#console .panelhead > .actions:not([hidden]) button").click(); }, pause: 300 },
+      { run: function () { report.closed = { tab: Boolean(tab()), saved: saved() }; } }
+    ];
+  }
+
   window.addEventListener("load", function () {
     setTimeout(function () {
       var drive = document.querySelector("script[data-drive]").dataset.drive;
       var drives = { uploads: uploadPage, "first-upload": firstUploadPage, providers: providerConsoles,
-                     "codex-finish": finishingCodex, conversations: conversationsBox, "codex-tabs": codexTabs };
+                     "codex-finish": finishingCodex, conversations: conversationsBox, "codex-tabs": codexTabs,
+                     "conversations-live": conversationsLive,
+                     "conversations-folding": conversationsFolding, "conversations-kept": conversationsKept };
       steps(drives[drive] ? drives[drive]() : document.querySelector("#code") ? signingInPage() : signedInPage());
     }, 200);
   });

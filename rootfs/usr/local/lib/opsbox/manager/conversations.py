@@ -46,6 +46,8 @@ class Conversation:
     cwd: str | None
     started_in: str | None
     last_active: float
+    # When it began: 0.0 when its transcript doesn't say.
+    started: float = 0.0
 
 
 @dataclass
@@ -62,6 +64,7 @@ class _Progress:
     newest_prompt: str | None = None
     first_cwd: str | None = None
     cwd: str | None = None
+    first: float | None = None
     newest: float | None = None
     has_messages: bool = False
     skipping: bool = False
@@ -184,6 +187,9 @@ def _apply(progress: _Progress, entry: object) -> None:
     # conversation look older than it is.
     ts = _timestamp(entry.get("timestamp"))
     if ts is not None:
+        # The first, not the smallest, so that it never changes once it's known.
+        if progress.first is None:
+            progress.first = ts
         if progress.newest is None or ts > progress.newest:
             progress.newest = ts
 
@@ -322,6 +328,7 @@ class Index:
             cwd=progress.cwd,
             started_in=progress.first_cwd,
             last_active=progress.newest if progress.newest is not None else info.st_mtime,
+            started=progress.first or 0.0,
         )
 
     def _read_more(self, path: Path, progress: _Progress) -> bool:
