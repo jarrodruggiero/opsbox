@@ -14,7 +14,7 @@ Unofficial. No affiliation with Anthropic or OpenAI.
 | Tool | Where it comes from | How it stays current |
 | --- | --- | --- |
 | kubectl, talosctl, Terraform, TFLint, terraform-docs, uv, Node.js and npm, the Docker CLI with buildx and compose, cilium-cli, restic, ShellCheck, mise | Each project's own image, pinned by digest | Dependabot pull requests |
-| Claude Code (stable channel), gh | The vendor's signed apt repository | Every build: weekly in `:dev`, and each release |
+| Claude Code (latest channel), gh | The vendor's signed apt repository | Every build: weekly in `:dev`, and each release |
 | Codex | The official, checksummed Linux package for each architecture | Update the version and checksums in the Dockerfile |
 | Helm 4 | The official tarball from get.helm.sh, checked against its maintainers' signature | Every build: weekly in `:dev`, and each release |
 | git, ssh, curl, jq, make, Python 3 with PyYAML, psql, sqlite3, tmux, dig, ping, nc, rsync and GNU coreutils | Debian 13 (trixie) | Every build, Debian security fixes included: weekly in `:dev`, and each release |
