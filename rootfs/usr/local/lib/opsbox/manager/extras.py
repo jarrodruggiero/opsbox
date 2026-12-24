@@ -13,6 +13,7 @@ What's wanted goes in a mise config file of its own. A person's own
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import tomllib
@@ -24,6 +25,11 @@ from .sessions import _write_private
 
 # By full path: PATH starts with ~/.local/bin, which lives in the volume.
 MISE = "/usr/local/bin/mise"
+
+# A version can be a git commit, in full, for the tools mise builds from source.
+# The rest are downloaded ready built, by release, and a commit names no release.
+GIT_COMMIT = re.compile(r"[0-9a-f]{40}")
+BUILT_FROM_SOURCE = ("go:", "pypi:", "pipx:")
 
 HEADER = "# Written by opsbox at every start, from `tools` in its config.yaml: edit that instead.\n"
 
@@ -94,6 +100,8 @@ def install(home: Path, tools: Mapping[str, str], base_env: Mapping[str, str], n
                 ready[name] = version
                 continue
             failed = True
+            if GIT_COMMIT.fullmatch(version) and not name.startswith(BUILT_FROM_SOURCE):
+                problem = f"a git commit needs a tool built from source, named with go: or pypi:git+https://; mise says: {problem}"
             # Without a network, keep what's already on the disk: this version
             # (`latest` and `1.27` need looking up again) or the one before it.
             for kept in dict.fromkeys((version, before.get(name, version))):
