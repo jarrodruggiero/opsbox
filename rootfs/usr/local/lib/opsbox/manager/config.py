@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -13,6 +14,11 @@ from .keys import ENV_NAME, ENV_REFUSED, UNSAFE_IN_VALUE, env_path, read_env_fil
 from .sessions import _write_private
 
 MODES = ("claude", "codex", "both")
+# mise's names for a tool and its version. extras.py puts them between double
+# quotes in a TOML file and on mise's command line, so no quote, backslash,
+# space or leading dash.
+TOOL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/@+-]*")
+TOOL_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.+-]*")
 
 
 class Config:
@@ -31,8 +37,8 @@ class Config:
         except yaml.YAMLError:
             raise ValueError(f"Invalid YAML in {self.path}.") from None
         data = {} if data is None else data
-        if not isinstance(data, dict) or data.keys() - {"mode", "workdir", "manager", "environment", "api"}:
-            raise ValueError("Expected only mode, workdir, manager, environment and api in the opsbox config.")
+        if not isinstance(data, dict) or data.keys() - {"mode", "workdir", "manager", "environment", "api", "tools"}:
+            raise ValueError("Expected only mode, workdir, manager, environment, api and tools in the opsbox config.")
         manager = data.get("manager", {})
         if not isinstance(manager, dict) or manager.keys() - {"port", "hosts", "max_file_size_bytes"}:
             raise ValueError("Expected only port, hosts and max_file_size_bytes under manager in the opsbox config.")
@@ -96,6 +102,16 @@ class Config:
             if (not isinstance(name, str) or not ENV_NAME.fullmatch(name) or name in ENV_REFUSED
                     or not isinstance(value, str) or UNSAFE_IN_VALUE.search(value)):
                 raise ValueError("Use valid environment variable names and quote each value in the opsbox config.")
+        # A bare `tools:` is null: every line under it commented out.
+        self.tools = {} if data.get("tools") is None else data["tools"]
+        if not isinstance(self.tools, dict):
+            raise ValueError("The opsbox tools must be a mapping of tool names to versions.")
+        for name, version in self.tools.items():
+            if not isinstance(name, str) or not TOOL_NAME.fullmatch(name):
+                raise ValueError(f"{name!r} isn't a tool name in the opsbox config.")
+            # Unquoted, YAML reads 1.30 as the number 1.3.
+            if not isinstance(version, str) or not TOOL_VERSION.fullmatch(version):
+                raise ValueError(f"Give {name} a version in quotes in the opsbox config.")
 
     def can_set_mode(self) -> bool:
         if os.environ.get("OPSBOX_MODE"):

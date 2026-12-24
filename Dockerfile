@@ -71,6 +71,7 @@ RUN set -eu; \
         procps \
         python3 \
         python3-yaml \
+        ripgrep \
         rsync \
         sqlite3 \
         tini \
