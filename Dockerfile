@@ -18,17 +18,17 @@
 # only, can bump it. An image named directly in COPY --from=<image> would
 # never be updated.
 FROM registry.k8s.io/kubectl:v1.38.0@sha256:7e9c684fa950b451d3e0a1a70f58ed5896873280819abdf83987bddbac65e9c5 AS kubectl
-FROM ghcr.io/siderolabs/talosctl:v1.14.8@sha256:b57594815969e7dcd4e3bf59b4da39a23902217fdcc6f0cc1924dac17482883f AS talosctl
+FROM ghcr.io/siderolabs/talosctl:v1.15.0@sha256:b11cfd5c80686481e074072dfa07c4588336285be0de42dde7e67f047f857533 AS talosctl
 FROM docker.io/hashicorp/terraform:1.17.3@sha256:6d6999dfef9c3b8c2e2b34bd13cd8c5f856b17565933d505c62add4893891a0f AS terraform
 FROM ghcr.io/terraform-linters/tflint:v0.66.0@sha256:65b9944a9274c4989492c1d79998c2801664bf8a55fddb4bd3a9e6d73a006ddc AS tflint
 FROM quay.io/terraform-docs/terraform-docs:0.25.1@sha256:7b2a74a2b9a9e6af41200335da47b73a64c39a0edd5afb91bc921f0a77eae681 AS terraform-docs
 FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 FROM quay.io/cilium/cilium-cli:v0.20.3@sha256:55a110d613a2dd88cacc5995ac2ee2b832c0e331db8f7c64a584a2ce0b534788 AS cilium
-FROM docker.io/library/node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS node
+FROM docker.io/library/node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS node
 FROM docker.io/library/docker:29.10.2-cli@sha256:cc8dfc3346c62e18fef4a763004e6a4a09edbe23c2796b5a531bc416fea27439 AS docker
 FROM ghcr.io/restic/restic:0.20.0@sha256:ccb3af1abb107769156f339823d746722eba67bed2d0590a775a566ae7fc2454 AS restic
 FROM docker.io/koalaman/shellcheck:v0.12.0@sha256:58f379f5dc85dd049c9795f66706745f7cf9c8638f5149f4a5b87c0d42de4149 AS shellcheck
-FROM ghcr.io/jdx/mise:2026.12.15@sha256:a91c955b883f6ea1f24d595685e2e5d5b59e5c664b90fa9145f309e596ce16e2 AS mise
+FROM ghcr.io/jdx/mise:2026.12.16@sha256:56408e625c655ac0a9ae581fbfc88f986ac84c2493baa4ece90601d526d872e9 AS mise
 # The terminal on the manager page is xterm.js, vendored here from
 # ui/package-lock.json: npm ci checks every package against the lockfile's
 # hash and runs none of their install scripts. Dependabot keeps the lockfile
@@ -38,7 +38,7 @@ WORKDIR /ui
 COPY ui/package.json ui/package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 
-FROM docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+FROM docker.io/library/debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 ARG TARGETARCH
 # CHECKPOINT_DISABLE stops Terraform (and the HashiCorp tools) calling home
 # on every run.
@@ -85,10 +85,10 @@ RUN useradd --create-home --uid 1000 --user-group --shell /bin/bash opsbox
 # Install the complete Codex package, including the Linux sandbox and daemon
 # helpers. The manager and daemon both use the version baked into the image.
 RUN set -eu; \
-    codex_version=0.172.0; \
+    codex_version=0.180.0; \
     case "$TARGETARCH" in \
-      amd64) codex_arch=x86_64; codex_sha=63e3b00065ed7f62166d0522e17f663cb866a31d80d03e63365482ed34a1d991 ;; \
-      arm64) codex_arch=aarch64; codex_sha=faf17b8071927f33346a805dc8cb45de4e08c0d75cf0e5e68cecddca28b8861e ;; \
+      amd64) codex_arch=x86_64; codex_sha=2cb8bcc392ab7d5a18e767bbd7350fbd88d499ada25d6ba7baaf33dc10b70cb2 ;; \
+      arm64) codex_arch=aarch64; codex_sha=bb96fb69894e0047233cb116a231cb14048c48245dd3a78cc4133925e5c580d8 ;; \
       *) exit 1 ;; \
     esac; \
     codex_asset="codex-package-${codex_arch}-unknown-linux-musl.tar.gz"; \
@@ -109,17 +109,19 @@ RUN set -eu; \
 #     2C6106201985B60E6C7AC87323F3D4EA75716059
 #     7F38BBB59D064DBCB3D84D725612B36462313325
 #   Claude Code (code.claude.com/docs/en/setup):
-#     31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE Claude Code's `stable` channel
-# is about a week behind `latest` and skips releases with major regressions.
-# Package-manager installs do not auto-update, which is right for an image:
-# a new version arrives with a new image.
+#     31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE
+# Claude Code comes from its `latest` channel. `stable` is about a week behind
+# and skips releases with major regressions, but a Claude Code older than a
+# model keeps the `opus` and `sonnet` names on the model before it. The brake
+# on a bad release is here instead: a new version arrives only with a new
+# image, because package-manager installs do not auto-update.
 RUN set -eu; \
     install -d -m 0755 /etc/apt/keyrings; \
     curl -fsSL -o /etc/apt/keyrings/githubcli-archive-keyring.gpg https://cli.github.com/packages/githubcli-archive-keyring.gpg; \
     curl -fsSL -o /etc/apt/keyrings/claude-code.asc https://downloads.claude.ai/keys/claude-code.asc; \
     printf '6084d5d7bd8e288441e0e94fc6275570895da18e6751f70f057485dc2d1a811b  /etc/apt/keyrings/githubcli-archive-keyring.gpg\nbd70a5e4a268002704024ceba7f8446024114e94f3f0bdd11c23a9e592be81c6  /etc/apt/keyrings/claude-code.asc\n' | sha256sum -c -; \
     printf 'deb [arch=%s signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main\n' "$(dpkg --print-architecture)" > /etc/apt/sources.list.d/github-cli.list; \
-    printf 'deb [signed-by=/etc/apt/keyrings/claude-code.asc] https://downloads.claude.ai/claude-code/apt/stable stable main\n' > /etc/apt/sources.list.d/claude-code.list; \
+    printf 'deb [signed-by=/etc/apt/keyrings/claude-code.asc] https://downloads.claude.ai/claude-code/apt/latest latest main\n' > /etc/apt/sources.list.d/claude-code.list; \
     DEBIAN_FRONTEND=noninteractive apt-get update; \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends gh claude-code; \
     rm -rf /var/lib/apt/lists/*
