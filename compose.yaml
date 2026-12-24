@@ -13,8 +13,8 @@
 services:
   opsbox:
     # `1` follows every release of major version 1, tool majors included
-    # (they make minor releases). Pin `1.2` to take only patch releases, or
-    # `1.2.3` to hold still.
+    # (they make minor releases). Pin `1.4` to take only patch releases, or
+    # `1.4.0` to hold still.
     image: ghcr.io/jarrodruggiero/opsbox:1
     container_name: opsbox
     # The default session name in the Claude app, and stable across updates:
