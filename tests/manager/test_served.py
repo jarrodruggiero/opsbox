@@ -4,12 +4,13 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import threading
 import time
 
 import pytest
 
 from opsbox.manager import served
-from opsbox.manager.served import WINDOW, Served, live, project_folder, reconnects, serving, to_reopen
+from opsbox.manager.served import WINDOW, Live, Served, live, project_folder, reconnects, serving, to_reopen
 
 A = "0b6f6a3e-1c2d-4e5f-8a9b-0c1d2e3f4a5b"
 B = "1c7a7b4f-2d3e-4f60-9b0c-1d2e3f4a5b6c"
@@ -80,6 +81,95 @@ def test_serving_says_when_it_cant_tell(fake_claude, monkeypatch, trouble) -> No
     else:
         monkeypatch.setattr(served.claude_cli, "CLAUDE", "/nonexistent/claude")
     assert serving(RC_PID, parent_of=PARENTS.get) is None
+
+
+def test_live_says_where_each_one_runs(fake_claude, monkeypatch) -> None:
+    """Remote Control's children and the manager's are in the app; anything else running is in a shell."""
+    parents = {**PARENTS, 64: os.getpid(), 70: 7}
+    d = C.replace("2d", "3e", 1)
+    agents(monkeypatch, [{"pid": 62, "sessionId": A}, {"pid": 64, "sessionId": B}, {"pid": 70, "sessionId": C}, {"pid": 99, "sessionId": d}])
+    # The last one's process has gone since claude listed it: it isn't running, Remote Control down or not.
+    assert Live(parent_of=parents.get).where(RC_PID) == {A: "app", B: "app", C: "shell"}
+    assert Live(parent_of=parents.get).where(None) == {A: "shell", B: "app", C: "shell"}
+
+
+@pytest.mark.parametrize("order", [(62, 70), (70, 62)])
+def test_live_says_the_app_for_one_running_in_both(fake_claude, monkeypatch, order) -> None:
+    agents(monkeypatch, [{"pid": pid, "sessionId": A} for pid in order])
+    assert Live(parent_of=PARENTS.get).where(RC_PID) == {A: "app"}
+
+
+def test_live_reuses_an_answer_for_a_while_unless_asked_for_a_fresh_one(fake_claude, monkeypatch) -> None:
+    """Every browser polls every few seconds, and a page being opened has to be right."""
+    agents(monkeypatch, [])
+    running = Live(parent_of=PARENTS.get, keep=1000)
+    assert running.where(RC_PID) == {}
+    agents(monkeypatch, [{"pid": 62, "sessionId": A}])
+    assert running.where(RC_PID) == {}, "the kept answer"
+    assert running.where(RC_PID, fresh=True) == {A: "app"}
+    assert running.where(RC_PID) == {A: "app"}, "and the fresh one is kept"
+    agents(monkeypatch, [])
+    running.keep = 0
+    assert running.where(RC_PID) == {}, "too old to reuse"
+
+
+def test_live_keeps_the_last_answer_when_it_cant_tell(fake_claude, monkeypatch) -> None:
+    """One failed check doesn't move every running conversation to the past ones, nor is it retried at once."""
+    agents(monkeypatch, [{"pid": 62, "sessionId": A}])
+    running = Live(parent_of=PARENTS.get, keep=1000)
+    assert running.where(RC_PID) == {A: "app"}
+    monkeypatch.setenv("FAKE_AGENTS_EXIT", "1")
+    assert running.where(RC_PID, fresh=True) == {A: "app"}
+    # But not for ever: one that has ended since could never be opened again.
+    running.forget = 0
+    assert running.where(RC_PID, fresh=True) == {}
+    # Never told at all: nothing is known to run, and the failure is kept like an answer.
+    never = Live(parent_of=PARENTS.get, keep=1000)
+    assert never.where(RC_PID) == {}
+    monkeypatch.delenv("FAKE_AGENTS_EXIT")
+    assert never.where(RC_PID) == {}
+
+
+def test_live_asks_once_at_a_time_and_a_poll_never_waits_for_another_s_check(monkeypatch) -> None:
+    """With claude hanging, pages opened together share a check rather than queue for one each, and polls go on."""
+    began, release, checks = threading.Event(), threading.Event(), []
+
+    def slow(_claude, _timeout):
+        checks.append(1)
+        began.set()
+        assert release.wait(10)
+        return [(62, A)]
+    monkeypatch.setattr(served, "_running", lambda _claude, _timeout: [(63, B)])
+    running = Live(parent_of=PARENTS.get, keep=0)
+    assert running.where(RC_PID) == {B: "app"}
+    monkeypatch.setattr(served, "_running", slow)
+    answers = []
+    first = threading.Thread(target=lambda: answers.append(running.where(RC_PID, fresh=True)))
+    first.start()
+    assert began.wait(10)
+    # Due, as nothing is kept, but someone else is asking: the last answer, at once.
+    assert running.where(RC_PID) == {B: "app"}
+    # Opened after that check began, so it may have missed what they're after: one more, for all of them.
+    others = [threading.Thread(target=lambda: answers.append(running.where(RC_PID, fresh=True))) for _ in range(5)]
+    for other in others:
+        other.start()
+    time.sleep(0.3)
+    release.set()
+    for thread in (first, *others):
+        thread.join(10)
+    assert answers == [{A: "app"}] * 6 and len(checks) == 2
+
+
+def test_live_gives_up_on_a_claude_that_hangs(monkeypatch) -> None:
+    """The page waits for this, so it's a short wait, and the caller's own."""
+    waits = []
+
+    def hang(*_args, timeout, **_kwargs):
+        waits.append(timeout)
+        raise served.subprocess.TimeoutExpired("claude", timeout)
+    monkeypatch.setattr(served.subprocess, "run", hang)
+    assert Live().where(RC_PID) == {}
+    assert waits == [served.LIVE_TIMEOUT] and served.LIVE_TIMEOUT <= 10
 
 
 def test_parent_reads_proc_or_says_none() -> None:

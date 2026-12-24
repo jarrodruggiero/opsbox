@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 
 from webtest import Browser, sign_in
 
-from opsbox.manager import web
+from opsbox.manager import render, web
 
 A = "0b6f6a3e-1c2d-4e5f-8a9b-0c1d2e3f4a5b"
 B = "1c7a7b4f-2d3e-4f60-9b0c-1d2e3f4a5b6c"
@@ -160,8 +161,107 @@ def test_a_held_conversation_stays_listed_however_old(box) -> None:
     assert old not in [r["id"] for r in browser.ctx()["conversations"]["rows"]]
     assert browser.post("/conversations/open", {"csrf": browser.csrf(), "id": old}).status == 303
     listed = browser.ctx()["conversations"]
-    assert [r["id"] for r in listed["rows"]][-1] == old and listed["more"] == 0
-    assert listed["rows"][-1]["held"]["state"] == "running"
+    assert [r["id"] for r in listed["rows"]][0] == old and listed["more"] == 0
+    assert listed["rows"][0]["held"]["state"] == "running"
+
+
+def running(box, monkeypatch, *ids: str, shell: tuple[str, ...] = ()) -> None:
+    """What claude says is running: *ids* under Remote Control, whose pid is the stub's, and *shell* in one."""
+    box.manager.live.parent_of = {62: box.rc.status()["pid"], 70: 7}.get
+    monkeypatch.setenv("FAKE_AGENTS", json.dumps(
+        [{"pid": 62, "sessionId": i} for i in ids] + [{"pid": 70, "sessionId": i} for i in shell]))
+
+
+def version(browser: Browser, query: str = "") -> str:
+    return json.loads(browser.get("/api/status" + query).body)["conversationsVersion"]
+
+
+def test_a_chat_begun_in_the_app_is_listed_as_running_when_the_page_loads(box, monkeypatch) -> None:
+    """Every load asks again, however lately the last did: one begun since is there, with where it runs."""
+    transcript(box, A)
+    transcript(box, B)
+    browser = signed_in(box)
+    box.manager.live.keep = 1000
+    assert {r["id"]: r["elsewhere"] for r in browser.ctx()["conversations"]["rows"]} == {A: None, B: None}
+    running(box, monkeypatch, A, shell=(B,))
+    assert {r["id"]: r["elsewhere"] for r in browser.ctx()["conversations"]["rows"]} == {A: "app", B: "shell"}
+    # Opened here, it's the page's own: its Console and Close are what the row needs.
+    monkeypatch.setenv("FAKE_AGENTS", "[]")
+    browser.post("/conversations/open", {"csrf": browser.csrf(), "id": A})
+    running(box, monkeypatch, A)
+    row = next(r for r in browser.ctx()["conversations"]["rows"] if r["id"] == A)
+    assert row["held"]["state"] == "running" and row["elsewhere"] is None
+
+
+def test_a_running_conversation_is_listed_however_old(box, monkeypatch) -> None:
+    transcript(box, A, when="2020-01-01T00:00:00Z")
+    for n in range(web.CONVERSATIONS_SHOWN):
+        transcript(box, f"0b6f6a3e-1c2d-4e5f-8a9b-{n:012x}", when=f"2026-11-20T03:{n:02d}:00Z")
+    browser = signed_in(box)
+    assert A not in [r["id"] for r in browser.ctx()["conversations"]["rows"]]
+    running(box, monkeypatch, A)
+    listed = browser.ctx()["conversations"]
+    assert A in [r["id"] for r in listed["rows"]] and listed["more"] == 0
+
+
+def test_running_ones_keep_their_order_however_busy(box, monkeypatch) -> None:
+    """The newest begun first, whichever was active last: rows don't move under a finger. Past ones go by activity."""
+    c, d = A.replace("0b", "2b", 1), A.replace("0b", "3b", 1)
+    transcript(box, A, when="2026-11-20T01:00:00Z")
+    transcript(box, B, when="2026-11-20T02:00:00Z")
+    transcript(box, c, when="2026-11-20T03:00:00Z")
+    transcript(box, d, when="2026-11-20T04:00:00Z")
+    browser = signed_in(box)
+    browser.post("/conversations/open", {"csrf": browser.csrf(), "id": B})
+    running(box, monkeypatch, A)
+
+    def order() -> list[str]:
+        return [r["id"] for r in browser.ctx()["conversations"]["rows"]]
+    assert order() == [B, A, d, c]
+    for busy, when in ((A, "05"), (B, "06"), (c, "07")):
+        with (box.home / f".claude/projects/-home-opsbox-workspace/{busy}.jsonl").open("a") as file:
+            file.write(json.dumps({"type": "assistant", "timestamp": f"2026-11-20T{when}:00:00Z"}) + "\n")
+        assert order()[:2] == [B, A], busy
+    assert order() == [B, A, c, d]
+
+
+def test_the_status_names_the_list_an_open_page_should_show(box, monkeypatch) -> None:
+    """The version moves when a chat begins, is retitled, or is opened here, and otherwise stays put."""
+    transcript(box, A)
+    browser = signed_in(box)
+    box.manager.live.keep = 0
+    seen = [version(browser)]
+    assert version(browser) == seen[0]
+    running(box, monkeypatch, A)
+    seen.append(version(browser))
+    transcript(box, B)
+    seen.append(version(browser))
+    transcript(box, B, "Renamed since")
+    seen.append(version(browser))
+    monkeypatch.setenv("FAKE_AGENTS", "[]")
+    browser.post("/conversations/open", {"csrf": browser.csrf(), "id": A})
+    seen.append(version(browser))
+    assert len(set(seen)) == len(seen)
+    # What its session is doing is the console tab's to show: no new list for that.
+    box.resumed.activities[A] = "working"
+    assert version(browser) == seen[-1]
+
+
+def test_the_status_and_the_page_agree_on_the_version(box, monkeypatch) -> None:
+    """Rendered by the real page: were they to differ, every open page would fetch the list again."""
+    box.manager.render = render.page
+    for n in range(web.CONVERSATIONS_SHOWN + 3):
+        transcript(box, f"0b6f6a3e-1c2d-4e5f-8a9b-{n:012x}", when=f"2026-11-20T03:{n:02d}:00Z")
+    browser = signed_in(box)
+    running(box, monkeypatch, "0b6f6a3e-1c2d-4e5f-8a9b-000000000000")
+    versions = set()
+    for query in ("", "?conversations=all"):
+        page = browser.get("/" + query).body.decode()
+        assert "In the app" in page
+        shown = re.search(r'id="conversations" data-version="([0-9a-f]{16})"', page)[1]
+        assert version(browser, query) == shown, query
+        versions.add(shown)
+    assert len(versions) == 2, "the whole list isn't the newest ones"
 
 
 def test_a_conversation_running_elsewhere_isnt_opened_again(box, monkeypatch) -> None:

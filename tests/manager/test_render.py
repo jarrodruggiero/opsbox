@@ -432,14 +432,50 @@ def test_conversations_show_what_and_where_and_the_actions_that_fit() -> None:
     assert 'href="/?conversations=all#conversations">Show all (2 more)<' in section
 
 
+def test_one_running_elsewhere_is_open_and_says_where_and_offers_nothing() -> None:
+    """Already running, so there's nothing to open, and no console or process here to show or close."""
+    page = render.page(ctx(conversations={"rows": [
+        conversation(HELD, "In the app", elsewhere="app"), conversation(CLOSED, "In a shell", elsewhere="shell"),
+    ], "more": 0}))
+    section = page[page.index('id="conversations"'):page.index('id="files"')]
+    assert "<details" not in section and "None open." not in section
+    for conversation_id, word in ((HELD, "In the app"), (CLOSED, "In a shell")):
+        row = section[section.index(f'data-conversation="{conversation_id}"'):]
+        row = row[:row.index("</li>")]
+        assert f'<span class="word">{word}</span>' in row and "state-running" in row
+        assert "<button" not in row and "<form" not in row
+
+
+def test_closing_or_archiving_names_the_conversation_it_asks_about() -> None:
+    """The list changes while the page is open: a press on the wrong row has to show."""
+    page = render.page(ctx(mode="both", codex_rc={"state": "running"}, codex_signed_in=True, conversations={"rows": [
+        conversation(HELD, 'Fix "it" <now>', held={"state": "running"}), conversation(CLOSED, "", held={"state": "running"}),
+    ], "more": 0}, codex_conversations={"rows": [
+        {"id": CODEX_A, "title": "The alert", "folder": "", "last_active": 0.0, "state": "idle"}], "more": 0}))
+    assert "Close \u201cFix &quot;it&quot; &lt;now&gt;\u201d? It leaves the Claude app" in page
+    assert "Close this untitled conversation? It leaves" in page
+    assert "Archive \u201cThe alert\u201d? It leaves this list" in page
+
+
+def test_the_version_changes_only_with_what_the_box_shows() -> None:
+    rows = {"rows": [conversation(HELD, "One")], "more": 0}
+    first = render.conversations_version(ctx(conversations=rows))
+    assert f'id="conversations" data-version="{first}"' in render.page(ctx(conversations=rows))
+    assert render.conversations_version(ctx(conversations=rows, files=[], flash="Saved.")) == first
+    for changed in (conversation(HELD, "Two"), conversation(HELD, "One", elsewhere="app"),
+                    conversation(HELD, "One", held={"state": "running"}), conversation(HELD, "One", last_prompt="next")):
+        assert render.conversations_version(ctx(conversations={"rows": [changed], "more": 0})) != first
+    assert render.conversations_version(ctx(conversations={**rows, "more": 1})) != first
+
+
 def test_no_conversations_says_so() -> None:
     page = render.page(ctx(conversations={"rows": [], "more": 0}))
     assert "No conversations yet." in page and "Show all" not in page and "<details" not in page
 
 
-def conversation(conversation_id: str, title: str, *, held=None, last_prompt=None, when=1762400000) -> dict:
+def conversation(conversation_id: str, title: str, *, held=None, elsewhere=None, last_prompt=None, when=1762400000) -> dict:
     return {"id": conversation_id, "title": title, "last_prompt": last_prompt, "folder": "~/workspace",
-            "last_active": when, "held": held}
+            "last_active": when, "held": held, "elsewhere": elsewhere}
 
 
 def test_open_conversations_come_first_and_past_ones_wait_behind_a_disclosure() -> None:

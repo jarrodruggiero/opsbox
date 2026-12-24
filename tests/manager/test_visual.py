@@ -284,12 +284,13 @@ VENDORED = {
 }
 
 
-def in_a_real_browser(ctx: dict, *, drive: str = "", after_upload: dict | None = None,
+def in_a_real_browser(ctx: dict, *, drive: str = "", after_upload: dict | None = None, version: str | None = None,
                       ) -> tuple[dict, list[tuple[str, str, dict[str, str]]], set[str]]:
     """Serve the real page with the real headers and scripts, let interact_probe.js drive it.
 
     *drive* picks a part of the probe, and *after_upload* is the page once
-    something has been uploaded. Returns what the probe saw, every request that
+    something has been uploaded, with *version* as the one its status then gives
+    for the conversations box, if not the page's own. Returns what the probe saw, every request that
     reached the server as (method, path, form fields), and the paths manager.js
     sent as a fetch.
     """
@@ -314,6 +315,13 @@ def in_a_real_browser(ctx: dict, *, drive: str = "", after_upload: dict | None =
     greeting = base64.b64encode(b"\x1b[32mhello from the console\x1b[0m\x1b[c\x1b[6n\r\n").decode()
     reset = f"retry: 600000\nevent: reset\ndata: {greeting}\n\n".encode()
     streams = {"/console": 0, "/codex/console": 0, "/shell/stream": 0}
+    held = lambda now: {
+        row["id"]: {"state": row["held"]["state"],
+                    "symbol": render.conversation_status(row["held"]["state"])[0],
+                    "word": render.conversation_status(row["held"]["state"])[1],
+                    "activity": row["held"].get("activity")}
+        for row in now.get("conversations", {}).get("rows", []) if row["held"]
+    }
     status = {
         "box": {"loggedIn": True},
         "rc": {"state": "asking", "symbol": "?", "word": "Waiting for you", "detail": "", "question": "Enable Remote Control? (y/n)"},
@@ -322,18 +330,16 @@ def in_a_real_browser(ctx: dict, *, drive: str = "", after_upload: dict | None =
         "login": {"active": False},
         "shell": {"open": True},
         # What the page was rendered with, so nothing reloads it mid-measurement.
-        "conversations": {
-            row["id"]: {"state": row["held"]["state"],
-                        "symbol": render.conversation_status(row["held"]["state"])[0],
-                        "word": render.conversation_status(row["held"]["state"])[1],
-                        "activity": row["held"].get("activity")}
-            for row in ctx.get("conversations", {}).get("rows", []) if row["held"]
-        },
+        "conversations": held(ctx),
+        "conversationsVersion": render.conversations_version(ctx),
         "codexConversations": {
             row["id"]: {"activity": row["activity"]}
             for row in (ctx.get("codex_conversations") or {}).get("rows", []) if row.get("activity")
         },
     }
+    later = after_upload or ctx
+    status_after_upload = status | {"conversations": held(later),
+                                    "conversationsVersion": version or render.conversations_version(later)}
     # A conversation whose console the server ends: Claude Code's each time, Codex's the first time.
     ending = {row["id"] for row in ctx.get("conversations", {}).get("rows", []) if (row["held"] or {}).get("ends")}
     ending |= {row["id"] for row in (ctx.get("codex_conversations") or {}).get("rows", []) if row.get("ends")}
@@ -356,8 +362,8 @@ def in_a_real_browser(ctx: dict, *, drive: str = "", after_upload: dict | None =
         def do_GET(self) -> None:
             seen.append(("GET", self.path, {}))
             name = self.path.removeprefix("/static/")
-            if self.path == "/":
-                uploaded = any(entry[:2] == ("POST", "/files") for entry in seen)
+            uploaded = any(entry[:2] == ("POST", "/files") for entry in seen)
+            if self.path in ("/", "/?conversations=all"):
                 self.reply(200, page_after_upload if uploaded else page, "text/html; charset=utf-8")
             elif self.path.startswith("/static/") and name in files:
                 kinds = {".css": "text/css", ".svg": "image/svg+xml"}
@@ -378,7 +384,7 @@ def in_a_real_browser(ctx: dict, *, drive: str = "", after_upload: dict | None =
                 else:
                     self.reply(200, reset, "text/event-stream")
             else:
-                self.reply(200, json.dumps(status).encode(), "application/json")
+                self.reply(200, json.dumps(status_after_upload if uploaded else status).encode(), "application/json")
 
         def do_POST(self) -> None:
             body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
@@ -430,7 +436,7 @@ def in_a_real_browser(ctx: dict, *, drive: str = "", after_upload: dict | None =
     try:
         out = subprocess.run(
             [CHROME, "--headless", "--disable-gpu", "--dump-dom", "--no-sandbox", "--window-size=1200,900",
-             "--virtual-time-budget=20000", f"http://127.0.0.1:{server.server_address[1]}/"],
+             "--virtual-time-budget=40000", f"http://127.0.0.1:{server.server_address[1]}/"],
             capture_output=True, text=True, timeout=90,
         ).stdout
     finally:
@@ -526,6 +532,7 @@ def test_the_conversations_box_and_conversation_tabs() -> None:
     second["held"]["activity"] = "working"
     report, requests, _ = in_a_real_browser(ctx, drive="conversations")
     assert report["violations"] == []
+    assert report["opensFolded"] is True
     assert report["first"] == {"claudeShown": True, "codexShown": False}
 
     # A tab of its own, in view and typed into; Close tab in place of Stop and Restart.
@@ -579,6 +586,55 @@ def test_the_conversations_box_and_conversation_tabs() -> None:
     assert report["pasteOnCodex"] is False and report["tappedCodex"] is None
     assert report["toolsShown"] is True
     assert [path for method, path, _ in requests if method == "GET" and path == "/"] == ["/", "/"]
+
+
+@pytest.mark.parametrize("agreeing", [True, False], ids=["agreeing", "never-agreeing"])
+def test_the_conversations_box_follows_the_box_in_place(agreeing: bool) -> None:
+    """A chat begun in the app shows on a page that's already open, and one that has ended here leaves, with
+    its console tab. Without a reload: what's typed, focused and unfolded stays. And were the status and the
+    page never to agree on the version, the page is still fetched once, not with every poll."""
+    ctx = copy.deepcopy(STATES["both-providers"])
+    later = copy.deepcopy(ctx)
+    ended, kept, past = (row["id"] for row in ctx["conversations"]["rows"][:3])
+    fresh = "4fadae72-5061-4293-8e3f-4a5b6c7d8e9f"
+    later["conversations"]["rows"][0]["held"] = None
+    later["conversations"]["rows"].insert(0, {"id": fresh, "title": "Begun in the app", "folder": "~/workspace",
+                                              "last_active": 1762500000, "held": None, "elsewhere": "app"})
+    later["conversations"]["rows"].insert(0, {"id": "5" + fresh[1:], "title": "In a shell", "folder": "~/workspace",
+                                              "last_active": 1762600000, "held": None, "elsewhere": "shell"})
+    report, requests, _ = in_a_real_browser(ctx, drive="conversations-live", after_upload=later,
+                                            version=None if agreeing else "never-the-page-s")
+    assert report["violations"] == []
+    assert report["before"] == {"open": [ended, kept], "consoles": [f"tab-conversation-{ended}"]}
+    assert report["underDialog"] == {"open": [ended, kept], "asked": True}
+    assert report["focusedBefore"] == past
+    assert report["after"] == {"open": ["5" + fresh[1:], fresh, kept], "status": "\u25cfIn a shell", "consoles": [],
+                               "pastOpen": True, "focused": [past, "Open"], "typed": "half typed", "folded": False}
+    # The page, then once for the change, and never again.
+    loads = [path for method, path, _ in requests if method == "GET" and path.partition("?")[0] == "/"]
+    # The probe turned the page into Show all's: the list and its version are asked for as that from then on.
+    assert loads == ["/"] + ["/?conversations=all"]
+    polls = [path for method, path, _ in requests if path.startswith("/api/status")]
+    assert polls[0] == "/api/status" and polls[-1] == "/api/status?conversations=all"
+
+
+def test_the_conversations_box_is_folded_unless_the_page_itself_loaded_it_again() -> None:
+    """Folded when opened or refreshed, however it was left; Show all and Open don't fold it mid-use, once each."""
+    report, _, _ = in_a_real_browser(STATES["both-providers"], drive="conversations-folding")
+    assert report["violations"] == []
+    assert report["loads"] == ["folded", "folded", "unfolded", "unfolded", "folded", "folded"]
+
+
+def test_codex_tabs_come_back_with_its_list() -> None:
+    """Kept while Codex Remote Control was starting, back once an open page has its list, and then closed for good."""
+    listed = copy.deepcopy(STATES["both-providers"])
+    unlisted = listed | {"codex_conversations": None}
+    name = "codex-conversation:" + listed["codex_conversations"]["rows"][0]["id"]
+    report, _, _ = in_a_real_browser(unlisted, drive="conversations-kept", after_upload=listed)
+    assert report["violations"] == []
+    assert report["unlisted"] == {"tab": False, "saved": [name]}
+    assert report["listed"] == {"tab": "tab-" + name.replace(":", "-"), "saved": [name]}
+    assert report["closed"] == {"tab": False, "saved": []}
 
 
 def test_codex_conversation_tabs() -> None:
