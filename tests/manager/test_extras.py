@@ -142,6 +142,25 @@ def test_a_failed_check_keeps_the_version_wanted(tmp_path, mise):
     assert "restart the container to try the failed tools again" in notes
 
 
+COMMIT = "e672cbe8fbc8c76e28fcb6db0efd9ce354e0dac5"
+
+
+def test_a_commit_for_a_tool_that_isnt_built_from_source_is_explained(tmp_path, mise):
+    """mise only says there's no such release."""
+    notes = []
+    extras.install(tmp_path, {"bad-name": COMMIT}, {}, notes.append)
+    assert (f"couldn't install bad-name {COMMIT}: a git commit needs a tool built from source, named with go: or"
+            " pypi:git+https://; mise says: bad-name not found in mise tool registry") in notes
+
+
+@pytest.mark.parametrize("name, version", [("bad-name", "1.0"), ("go:bad.example/tool", COMMIT)])
+def test_other_failures_dont_blame_the_commit(tmp_path, monkeypatch, mise, name, version):
+    monkeypatch.setattr(extras, "_mise", lambda env, *args: (1, "mise ERROR no network"))
+    notes = []
+    extras.install(tmp_path, {name: version}, {}, notes.append)
+    assert f"couldn't install {name} {version}: no network" in notes
+
+
 def test_a_damaged_file_from_before_is_replaced(tmp_path, mise):
     extras._write(tmp_path, {"go": "1"})
     extras.config_path(tmp_path).write_text("[tools\n")
@@ -185,6 +204,16 @@ def test_tools_are_read_from_the_config(tmp_path, monkeypatch):
     path.write_text('tools:\n  go: "1.27.4"\n  "npm:@scope/pkg": "2.0.0"\n')
     monkeypatch.setenv("OPSBOX_CONFIG", str(path))
     assert Config(tmp_path).tools == {"go": "1.27.4", "npm:@scope/pkg": "2.0.0"}
+
+
+def test_a_version_can_be_a_git_commit(tmp_path, monkeypatch):
+    path = tmp_path / "opsbox.yaml"
+    path.write_text(f'tools:\n  "go:example.com/tool": "{COMMIT}"  # v1.9.0\n'
+                    f'  "pypi:git+https://github.com/example/tool.git": "{COMMIT}"\n')
+    monkeypatch.setenv("OPSBOX_CONFIG", str(path))
+    assert Config(tmp_path).tools == {
+        "go:example.com/tool": COMMIT, "pypi:git+https://github.com/example/tool.git": COMMIT,
+    }
 
 
 @pytest.mark.parametrize("text", [

@@ -157,6 +157,21 @@ tools:
   need Debian packages, such as a browser, can't be installed this way.
 - **Versions** need quotes: YAML reads an unquoted `1.30` as `1.3`. Give exact
   ones. Dependabot doesn't update them.
+- **A git commit** can stand in for the version, as in a pinned GitHub Action. A
+  release's tag can be moved to other code; a commit can't. Give all 40
+  characters, with the release in a comment:
+
+  ```yaml
+  tools:
+    go: "1.27.4"
+    "go:golang.org/x/vuln/cmd/govulncheck": "e672cbe8fbc8c76e28fcb6db0efd9ce354e0dac5"  # v1.9.0
+    "pypi:git+https://github.com/newren/git-filter-repo.git": "6f79afc8c90c592a3052e6cc53c2ca8907515bca"  # v2.47.0
+  ```
+
+  This works for tools built from source: `go:` ones, and Python ones named
+  `pypi:git+https://…`. Plain names, `aqua:` and `github:` mostly download a
+  release already built, which a commit can't pick out, so give those a version.
+  A commit fixes the tool's own code, not the Python packages it depends on.
 - **Installing** happens in the background at each start, so the page and Remote
   Control don't wait. The first time can take minutes. The Claude Code console
   and `docker logs` say what was installed and what failed; a tool that fails
