@@ -266,6 +266,18 @@ def waits_with(message: str, *options: str, command: tuple[str, ...] = (), page:
         docker("rm", "-f", container_id, check=False)
 
 
+@pytest.mark.parametrize("command", [(), ("remote-control", "--spawn", "same-dir")], ids=["manager", "remote-control"])
+def test_extra_tools_are_installed_and_a_bad_one_stops_nothing(tmp_path: Path, command: tuple[str, ...]) -> None:
+    """A name mise doesn't know is refused without the network, so this needs none."""
+    config = tmp_path / "config.yaml"
+    config.write_text('tools:\n  opsbox-no-such-tool: "1.0"\n')
+    config.chmod(0o644)
+    waits_with(
+        "couldn't install opsbox-no-such-tool 1.0: opsbox-no-such-tool not found",
+        "-v", f"{config}:/etc/opsbox.yaml:ro", "-e", "OPSBOX_CONFIG=/etc/opsbox.yaml", command=command,
+    )
+
+
 def test_manager_serves_the_setup_wizard() -> None:
     """A fresh box serves the wizard before starting a remote provider."""
     waits_with("serving on port", page=True)

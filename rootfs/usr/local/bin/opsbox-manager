@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, "/usr/local/lib")
 
-from opsbox.manager import codex, codex_consoles, codex_threads, conversations, keys, render, resumed, served, sessions, shell, supervisor, web  # noqa: E402
+from opsbox.manager import codex, codex_consoles, codex_threads, conversations, extras, keys, render, resumed, served, sessions, shell, supervisor, web  # noqa: E402
 from opsbox.manager.config import Config  # noqa: E402
 
 
@@ -42,6 +42,10 @@ def main() -> int:
         env_file=keys.env_path(), owner_file=state / "owner",
         base_env=config.environment,
     )
+    # On the side: a first install can take minutes, and nothing waits for it.
+    threading.Thread(
+        target=extras.install, args=(home, config.tools, config.environment, console.note), daemon=True,
+    ).start()
     codex_console = supervisor.Console()
     threading.Thread(target=mirror, args=(codex_console,), daemon=True).start()
     codex_rc = codex.RemoteControl(

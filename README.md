@@ -17,11 +17,14 @@ Unofficial. No affiliation with Anthropic or OpenAI.
 | Claude Code (latest channel), gh | The vendor's signed apt repository | Every build: weekly in `:dev`, and each release |
 | Codex | The official, checksummed Linux package for each architecture | Update the version and checksums in the Dockerfile |
 | Helm 4 | The official tarball from get.helm.sh, checked against its maintainers' signature | Every build: weekly in `:dev`, and each release |
-| git, ssh, curl, jq, make, Python 3 with PyYAML, psql, sqlite3, tmux, dig, ping, nc, rsync and GNU coreutils | Debian 13 (trixie) | Every build, Debian security fixes included: weekly in `:dev`, and each release |
+| git, ssh, curl, jq, make, Python 3 with PyYAML, psql, sqlite3, tmux, ripgrep, dig, ping, nc, rsync and GNU coreutils | Debian 13 (trixie) | Every build, Debian security fixes included: weekly in `:dev`, and each release |
 
 `docker run --rm ghcr.io/jarrodruggiero/opsbox opsbox-versions` lists the exact
 versions in an image. Every release also attaches that list, for each
 architecture, as `versions-amd64.txt` and `versions-arm64.txt`.
+
+A tool only some boxes need stays out of the image. List it under
+[`tools`](#extra-tools) and the box installs it for itself.
 
 There is no Docker engine, no sudo, no setuid binary and no root at run time.
 Everything runs as `opsbox` (uid 1000), which can write only to its home and
@@ -122,7 +125,8 @@ offline.
 
 The wizard creates or updates `~/.config/opsbox/config.yaml` inside the Home
 volume. Use [the example](config.yaml) to set the mode, working directory,
-manager port and host names, upload limit, and environment defaults. Setting `mode` in
+manager port and host names, upload limit, environment defaults, and
+[extra tools](#extra-tools). Setting `mode` in
 advance skips the provider selection step. Opsbox still asks for the selected
 providers' sign-ins.
 
@@ -134,6 +138,42 @@ Container environment variables override those defaults, and values saved on
 the Environment page apply last. Restart the container after editing YAML.
 Mount the config directory writable if the wizard should update it. For a
 read-only config, set `mode` before starting.
+
+### Extra tools
+
+List the tools this box needs beyond the image's under `tools` in
+`config.yaml`, then restart the container:
+
+```yaml
+tools:
+  go: "1.27.4"
+  actionlint: "1.7.7"
+  "go:golang.org/x/vuln/cmd/govulncheck": "1.9.0"
+```
+
+- **Names** are [mise's](https://mise.jdx.dev/registry.html): `mise registry`
+  lists the short ones, and `go:`, `npm:`, `pypi:`, `aqua:` and `github:` reach
+  the rest. A `go:` tool is built on the box, so list `go` as well. Tools that
+  need Debian packages, such as a browser, can't be installed this way.
+- **Versions** need quotes: YAML reads an unquoted `1.30` as `1.3`. Give exact
+  ones. Dependabot doesn't update them.
+- **Installing** happens in the background at each start, so the page and Remote
+  Control don't wait. The first time can take minutes. The Claude Code console
+  and `docker logs` say what was installed and what failed; a tool that fails
+  doesn't stop the others, and the next start tries it again. If an older
+  version of it is installed, that stays in use meanwhile.
+- **They live in Home**, so a new image keeps them, and starting with everything
+  already installed needs no network.
+- **A tool the image has too** (`kubectl: "1.37.4"`, say, to stay within a
+  version of your cluster) replaces the image's in sessions and shells. A
+  repository's own [pins](#pinned-tool-versions-in-a-repository) win over both.
+- **In a repository with pins nobody has trusted**, extra tools refuse to run,
+  even ones it doesn't pin, until you run `mise trust` there. So a `kubectl`
+  listed here stops working in such a repository, where the image's would run.
+- **To change a version**, edit `config.yaml`: `mise use -g` on a tool listed
+  there is undone at the next start.
+- **Removing a line** stops the box using the tool at the next start. `mise
+  uninstall <name>@<version>` frees the space.
 
 **Who can use the page.** Opsbox has no accounts of its own. It pins the
 first verified identity for each provider, including the selected organization
@@ -315,7 +355,8 @@ once in it:
     mise trust && mise install
 
 From then on, that repository gets its pinned versions, and everywhere else
-gets the baked ones. Until then its pins are ignored, so do this before running
+gets the baked ones. Until then its pins are ignored for the baked tools (and
+[extra tools](#extra-tools) refuse to run there), so do this before running
 Terraform in a repository whose CI uses an older version than the image: a
 newer Terraform can write state that an older one isn't guaranteed to read.
 
@@ -338,6 +379,9 @@ go:
 - **Your tools:** GitHub (`github.com`, `api.github.com`, `ghcr.io`), any
   registries you pull from, and your own Kubernetes API, Talos API and SSH
   hosts.
+- **Extra tools:** GitHub, `mise-versions.jdx.dev`, and wherever each comes from,
+  such as `dl.google.com`, `proxy.golang.org` and `sum.golang.org` for Go, or
+  `pypi.org` and `files.pythonhosted.org` for Python.
 
 Don't set `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` or `DISABLE_GROWTHBOOK`:
 either one turns Remote Control off.
@@ -417,6 +461,8 @@ repository would pass.
 
 ## Changing it
 
+- **Before adding a tool:** the image is for what most boxes use most days.
+  Anything else belongs in a box's own [`tools`](#extra-tools).
 - **To add a tool with an official image:** give it its own
   `FROM <image>:<tag>@sha256:<digest> AS <name>` stage, copy its binary out, and
   add it to `TOOLS` in

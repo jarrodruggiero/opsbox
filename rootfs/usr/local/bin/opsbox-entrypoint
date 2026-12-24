@@ -149,6 +149,9 @@ run_remote_control() {
   workdir="$(PYTHONPATH=/usr/local/lib /usr/bin/python3 -m opsbox.manager.config workdir)"
   readonly workdir
   mkdir -p "$workdir"
+  # On the side, as under the manager: a first install can take minutes. In a
+  # subshell, so it belongs to tini, which reaps it, and not to claude after exec.
+  (PYTHONPATH=/usr/local/lib /usr/bin/python3 -m opsbox.manager.extras &)
   # The settings set on the manager page, which the manager would otherwise
   # apply itself.
   # shellcheck source=/dev/null
