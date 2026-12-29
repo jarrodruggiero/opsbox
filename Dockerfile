@@ -45,12 +45,14 @@ ARG TARGETARCH
 ENV LANG=C.UTF-8 CHECKPOINT_DISABLE=1
 
 # Debian packages needed by the tools and the homelab workflow. libatomic1
-# is for node, whose own image has it in its base. A rebuild picks up Debian
-# security fixes before the base image's digest moves.
+# is for node, whose own image has it in its base. adb is for Android devices
+# on the network, such as wall panels with network adb (tcp/5555). A rebuild
+# picks up Debian security fixes before the base image's digest moves.
 RUN set -eu; \
     DEBIAN_FRONTEND=noninteractive apt-get update; \
     DEBIAN_FRONTEND=noninteractive apt-get -y upgrade; \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        adb \
         bash-completion \
         bind9-dnsutils \
         ca-certificates \
