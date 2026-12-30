@@ -13,7 +13,7 @@ Unofficial. No affiliation with Anthropic or OpenAI.
   watch conversations.
 - **The tools:** kubectl, talosctl, Helm, cilium-cli, Terraform, TFLint,
   terraform-docs, gh, the Docker CLI, restic, ShellCheck, uv, Node.js, Python 3,
-  mise, psql and the usual command-line tools. Add your own in
+  mise, psql, adb and the usual command-line tools. Add your own in
   [`config.yaml`](#configure).
 - **Locked down:** no root, sudo, setuid binaries or Docker engine. Everything
   personal is in one volume, and none of it is in the image.
